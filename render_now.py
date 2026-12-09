@@ -81,7 +81,7 @@ def main():
              f"render over the still, closer")
     render_layer.compose(Image.open(still_path), rgb, covered, cam, z_nozzle,
                          title).save(args.out)
-    share, n = compare.score(tp, cam, still_path, layer)
+    share, n, _ = compare.score(tp, cam, still_path, layer)
     if share is None:
         print(f"layer {layer}: nothing yet {compare.CLEAR:g} mm below the nozzle to score")
     else:
