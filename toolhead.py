@@ -11,7 +11,10 @@ pixels the toolhead and gantry cover there. The covered pixels are where the sti
 differs from a background without the toolhead: the median, pixel by pixel, of all the
 grid's stills (the toolhead covers any one pixel in only a few of them). The toolhead's
 dark lower body barely differs from the dark wall behind it, so the camera's model adds
-it: a box around the nozzle, projected.
+it: its measured shape, projected. Where the bed and the print can show, the mask is that
+shape alone. The rods and the rest of the toolhead are higher than the camera, so they
+can't hide anything there, and what else changed between the stills is the toolhead's
+shadow and reflections.
 
 A still is placed by comparing it with every library still, but only over the part of
 the frame the bed and the print can never show: pixels whose rays miss the box the bed
@@ -30,6 +33,11 @@ of those places are nearer the camera than the toolhead was, and their masks wou
 the top of the part being printed, so given the layer's toolpath, the reach is limited
 to where the toolhead can be while printing it: over the layer's outline.
 
+PathMask does better with the nozzle's path in time (moves.py). It keeps only the
+stretches of the path, as long as an exposure, that pass near the best match and whose
+library stills, averaged, look like the frame. On a plate of eight parts, that and the
+measured shape leave seven parts in the open in an average frame, instead of three.
+
 The blur test checks this on every frame of calibrate.py's blur sweeps. It reports how
 far from the sweep's line each frame is placed, and measures the smear: the stretch of
 the line whose library stills, averaged, best match the frame (the toolhead spends as
@@ -46,8 +54,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
-from scipy.spatial import ConvexHull, QhullError
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 
+import moves
 from camera import Camera
 
 LIBRARY = Path.home() / ".local" / "share" / "print-watch" / "toolhead-library.npz"
@@ -59,14 +68,32 @@ BED_BOX = ((-30.0, 286.0), (-30.0, 300.0), (-280.0, 0.0))
 VARIES = 8.0  # gray levels: a pixel is used to place the toolhead if it varies this much
 STILL = 4.0  # gray levels: a pixel this steady over the grid sets the exposure
 DIFFERS = 18.0  # gray levels from the background: covered by the toolhead or gantry
-# The toolhead's lower body, in mm from the nozzle along X, Y, and Z. It is dark against
-# the chamber's dark back wall, so the stills miss much of it; the camera's model places
-# it instead. Sized from the grid's stills, with a few millimeters to spare.
-BODY = ((-30.0, 30.0), (-30.0, 30.0), (0.0, 30.0))
+
+
+def level(x0, x1, y0, y1, z):
+    """A level rectangle of points."""
+    return [(x, y, z) for x in np.linspace(x0, x1, 5) for y in np.linspace(y0, y1, 5)]
+
+
+def ring(r, z):
+    a = np.linspace(0, 2 * np.pi, 13)[:-1]
+    return [(x, y, z) for x, y in zip(r * np.cos(a), r * np.sin(a))]
+
+
+# The P1S toolhead's lower body as convex pieces, in mm from the nozzle's tip, about 1 mm
+# larger than measured on the grid's stills.
+BODY = tuple(np.array(p) for p in (
+    level(-23, 30, -28, 30, 14) + level(-23, 30, -28, 30, 30),
+    level(-23, 30, -28, 13, 14) + level(-23, 30, -28, 13, 11)
+    + level(-17, 30, -28, 13, 4),  # the beveled underside
+    ring(8, 4.5) + ring(2, 0)))  # the nozzle and its sock
 # mm: the masks of grid stills this close to the best match cover the toolhead's smear
 # at up to 500 mm/s (the blur test: at least 99% of it, in every frame).
 REACH = 50.0
 MID = 20.0  # mm from a sweep's ends: past this, the toolhead is at full speed
+EXPOSURE = 0.17  # s of motion in a frame: the measured 0.15, with a little to spare
+NEAR = 13.0  # mm from the best match to the middle of a stretch of path: two grid steps
+CLOSE = 0.01  # a stretch counts if its score is this close to the best one's
 
 
 def gray_small(image):
@@ -96,17 +123,22 @@ def bed_zone(cam):
 
 def body(cam, x, y):
     """Pixels, at library size, that the toolhead's lower body covers with the nozzle at
-    X x, Y y: the outline of BODY's projection."""
-    w, h = SIZE
-    g = [np.linspace(lo, hi, 5) for lo, hi in BODY]
-    pts = np.array([(x + a, y + b, c) for a in g[0] for b in g[1] for c in g[2]])
-    u, v, zc = cam.project(pts)
-    seen = zc > 0
-    im = Image.new("1", SIZE)
-    if seen.sum() >= 3:
-        uv = np.c_[u[seen] * w / cam.width, v[seen] * h / cam.height]
-        outline = uv[ConvexHull(uv).vertices]
-        ImageDraw.Draw(im).polygon([tuple(q) for q in outline], fill=1)
+    X x, Y y."""
+    return silhouette(cam, BODY, [(x, y)], SIZE)
+
+
+def silhouette(cam, pieces, places, size):
+    """Pixels, in a picture of the given size, that convex pieces of the toolhead cover
+    with the nozzle at any of the places (X, Y)."""
+    im = Image.new("1", size)
+    d = ImageDraw.Draw(im)
+    for x, y in places:
+        for p in pieces:
+            u, v, depth = cam.project(p + np.array([x, y, 0.0]))
+            seen = depth > 1
+            if seen.sum() >= 3:
+                uv = np.c_[u[seen] * size[0] / cam.width, v[seen] * size[1] / cam.height]
+                d.polygon([tuple(q) for q in uv[ConvexHull(uv).vertices]], fill=1)
     return np.asarray(im, bool)
 
 
@@ -144,7 +176,8 @@ class Library:
         zone = upper & (spread > VARIES)
         steady = spread < STILL
         lib = cls(pos, zone, upper, imgs[:, zone], background, steady, None, str(folder))
-        lib.masks = np.stack([lib.covered(a) | body(cam, *p) for a, p in zip(f, pos)])
+        bodies = np.stack([body(cam, *p) for p in pos])
+        lib.masks = np.stack([lib.covered(a) for a in f]) & upper | bodies
         if verbose:
             print(f"{len(pos)} grid stills; {zone.sum()} pixels place the toolhead; "
                   f"it covers {100 * lib.masks.mean():.0f}% of the frame on average",
@@ -260,6 +293,58 @@ class Library:
         return best[1], best[2], float(best[0])
 
 
+class PathMask:
+    """Masks of the toolhead, limited to the moves the G-code makes near where it was
+    found."""
+
+    def __init__(self, lib, path=None):
+        self.lib, self.path = lib, path  # path: a moves.Moves
+        self.tree = cKDTree(lib.pos)
+        self.px = lib.zone_px.astype(np.float32)
+        self.px -= self.px.mean(1, keepdims=True)
+        self._layer = None, None
+
+    def stretches(self, xy):
+        """(the middle of every stretch of EXPOSURE seconds along a path sampled every
+        moves.DT, the library's stills along each)."""
+        n = round(EXPOSURE / moves.DT)
+        xy = np.r_[np.repeat(xy[:1], n // 2, 0), xy, np.repeat(xy[-1:], n // 2, 0)]
+        view = np.lib.stride_tricks.sliding_window_view
+        return view(xy, n, axis=0).mean(-1)[::2], view(self.tree.query(xy)[1], n)[::2]
+
+    def of_layer(self, layer, skip=()):
+        """The stretches of a layer and of the ones either side of it, since the layer
+        that the printer reports can be a couple of seconds behind. None without any
+        moves."""
+        key = layer, frozenset(skip)
+        if self._layer[0] != key:
+            m = np.concatenate([self.path.layer(k, skip)
+                                for k in (layer - 1, layer, layer + 1)])
+            self._layer = key, self.stretches(moves.in_time(m)[0]) if len(m) > 1 else None
+        return self._layer[1]
+
+    def mask(self, image, stretches, frame=None):
+        """Pixels the toolhead may cover in a still, blur included, or None if the path
+        passes nowhere near it; at library size, or the frame's (width, height)."""
+        i, pos, _ = self.lib.locate(image)
+        if stretches is None:
+            return None
+        middle, idx = stretches
+        near = np.hypot(*(middle - pos).T) <= NEAR
+        if not near.any():
+            return None
+        idx = np.unique(np.sort(idx[near], axis=1), axis=0)
+        f, score = unit(gray_small(image)[self.lib.zone]), np.empty(len(idx))
+        for s in range(0, len(idx), 200):
+            avg = self.px[idx[s:s + 200]].mean(1)
+            score[s:s + 200] = avg @ f / (np.linalg.norm(avg, axis=1) + 1e-9)
+        keep = idx[score >= score.max() - CLOSE]
+        m = self.lib.masks[np.unique(np.r_[i, keep.ravel()])].any(0)
+        if frame:
+            m = np.asarray(Image.fromarray(m).resize(frame, Image.NEAREST))
+        return m
+
+
 def segment_distance(p, a, b):
     """Distance from points p (N, 2) to the segment a-b, and how far along it (mm)."""
     a, b = np.asarray(a, float), np.asarray(b, float)
@@ -271,9 +356,9 @@ def segment_distance(p, a, b):
 def blur_test(lib, folder, reach=REACH):
     """Each sweep frame's speed, sweep (x, y, or d for a diagonal), distance from the
     line where placed (mm), the best still's score, the smear (mm), whether the frame
-    is mid-move, and the share of the smear's pixels covered by the best still's mask
-    and by the masks within reach of it."""
-    folder = Path(folder)
+    is mid-move, and the share of the smear's pixels covered by the best still's mask,
+    by the masks within reach of it, and by PathMask's (NaN where it gives none)."""
+    folder, path = Path(folder), PathMask(lib)
     rows = [json.loads(line) for line in open(folder / "log.jsonl")]
     out = []
     for r in rows:
@@ -295,7 +380,10 @@ def blur_test(lib, folder, reach=REACH):
         n = smeared.sum()
         alone = (lib.masks[i] & smeared).sum() / n
         near = (lib.mask(i, reach) & smeared).sum() / n
-        out.append((r["speed"], r["sweep"][0], off, score, length, mid, alone, near))
+        back_and_forth = np.array([(*p, r["speed"], 10000, 0) for p in (a, b, a)], float)
+        m = path.mask(folder / r["file"], path.stretches(moves.in_time(back_and_forth)[0]))
+        along = np.nan if m is None else (m & smeared).sum() / n
+        out.append((r["speed"], r["sweep"][0], off, score, length, mid, alone, near, along))
     return out
 
 
@@ -305,7 +393,10 @@ def report_blur(out, reach=REACH):
     worst = min(o[7] for o in out)
     print(f"A frame spans about {1000 * np.median(top):.0f} ms of the toolhead's motion "
           f"(at {speeds[-1]} mm/s). Masks within {reach:g} mm of the best match cover at "
-          f"least {100 * worst:.1f}% of the smear in every frame.")
+          f"least {100 * worst:.1f}% of the smear in every frame. Masks limited to the "
+          f"path cover at least {100 * np.nanmin([o[8] for o in out]):.1f}%, and "
+          f"{100 * np.nanpercentile([o[8] for o in out], 5):.1f}% in 19 of 20 frames "
+          f"({sum(np.isnan(o[8]) for o in out)} frames without one).")
     print()
     print("            placed off the line     smear, mid-move     the best still's mask")
     print("   speed    median   within 10 mm   median   frames     "

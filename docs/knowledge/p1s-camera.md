@@ -181,13 +181,24 @@ do the pixels the toolhead hides, so the nearest grid still's mask serves.
 
 ### Trap: the toolhead's lower body vanishes against the back wall
 
-With the bed at its lowest, the toolhead's dark lower body sits in front of the
-chamber's dark back wall and differs from it by less than any useful threshold, so a
-mask made from the difference with an empty background leaves out the part nearest the
-print. The camera's model places it instead: a box 60 mm square and 30 mm tall around
-the nozzle, projected, covers it at every grid point. In the eight grid stills checked,
-spread over the plate, the nozzle's projection lands at the bottom of the toolhead: a
-check of the model at the top of the range the markers measured.
+With the bed at its lowest, the toolhead's dark lower body sits in front of the chamber's
+dark back wall and differs from it by less than any useful threshold, so a mask made from
+the difference with an empty background leaves out the part nearest the print. The
+camera's model places it instead: the body's shape around the nozzle, projected. In the
+eight grid stills checked, spread over the plate, the nozzle's projection lands at the
+bottom of the toolhead: a check of the model at the top of the range the markers measured.
+
+Measure the shape rather than boxing it in. A box 60 mm square and 30 mm tall around the
+nozzle covers the body at every grid point, but the real underside is beveled, and 4 to
+11 mm above the nozzle's tip at its edges. With the box, the masks hid the top of every
+part near the toolhead.
+
+### Trap: the toolhead's shadow looks like the toolhead
+
+The difference with an empty background also marks the toolhead's shadow and its
+reflections on the plate and the walls, well below the toolhead. Nothing above the
+camera's own height can hide anything below the nozzle's plane, so wherever the bed or the
+print can show, use the projected lower body alone as the mask.
 
 ### Rule: a frame spans about 0.15 s, so mask the whole smear
 
@@ -196,24 +207,29 @@ the camera doesn't say): the toolhead smears about 19 mm at 100 mm/s, 38 mm at 2
 70 mm at 500. A smeared frame matches the average of the grid's stills along the
 stretch the toolhead crossed, which measures the smear. The best single match lands
 near the smear's middle, so the masks of all grid stills within 50 mm of it cover at
-least 99.4% of a smear at up to 500 mm/s, whichever way the toolhead was moving. No
+least 99.8% of a smear at up to 500 mm/s, whichever way the toolhead was moving. No
 still needs retaking for blur, which matters because nearly every still taken during a
 print is blurred.
 
-The reach has a price beyond a mask about twice the size. With the toolhead over the
-part, one grid still's mask covers the part to 3.5 to 5.5 mm below the nozzle (in line
-with the 6 mm of the rule above, which checks the box's size), but the masks within
-50 mm, which include toolhead positions 50 mm nearer the camera, cover it to 10 to 20 mm
-below: deeper than the 8 mm the comparison skips anyway.
+The reach has a price: it includes toolhead positions 50 mm nearer the camera, whose masks
+cover the top of the part being printed and the parts around it.
 
-Limiting the reach to where the G-code puts the toolhead gives that band back. While a
-layer prints, the nozzle stays over the layer's outline (straight travels between its
-parts included), so only grid points within 50 mm of the match and over that outline
-count; a match outside the outline means the toolhead is elsewhere, and the whole reach
-counts. On the column print this leaves out a median 2.3% of the scored edges (4.8% at
-worst) instead of 23% (88%), and on the sweeps, with each line as the outline, it still
-covers at least 99.4% of every smear. Where a layer's parts spread over the plate, the
-outline limits little.
+### Rule: limit the mask to where the G-code puts the toolhead
+
+While a layer prints, the nozzle stays over the layer's outline (straight travels between
+its parts included), so only grid points within 50 mm of the match and over that outline
+need to count. A match outside the outline means the toolhead is elsewhere, and the whole
+reach counts. That is enough for one part. Where a layer's parts spread over the plate,
+the outline limits little.
+
+The path in time limits it further. The G-code's speeds, accelerations, and corners give
+the nozzle's place at every moment of a layer, and so every stretch of path that one frame
+can span. Keep the stretches that pass within two grid steps of the match and whose
+averaged grid stills look like the frame. On a plate of eight parts, this and the measured
+shape left about seven parts in the open in an average frame, instead of three.
+
+Use the layers on either side too, since the layer that the printer reports can be a
+couple of seconds behind.
 
 The slicer's speed settings are no guide to the reach. The column's job set walls at
 200 to 300 mm/s, but the small post's layers printed at 28 mm/s, slowed for cooling,

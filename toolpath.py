@@ -1,12 +1,13 @@
 """Read the G-code a Bambu Lab printer runs (from Bambu Studio or OrcaSlicer) into
 extrusion segments: where the nozzle laid plastic, at what height, on which layer, and as
-which feature (outer wall, sparse infill, brim, and so on).
+which feature (outer wall, sparse infill, brim, and so on) of which object.
 
 It reads a plain .gcode file or the .gcode.3mf sent to the printer (which holds
 Metadata/plate_<n>.gcode). Arcs (G2 and G3, from the slicer's arc fitting) are split into
 short straight chords. Layers are numbered as the printer reports them: the slicer's
 "layer num" comments, from 1; anything extruded before the first one (the start G-code's
-purge) is layer 0.
+purge) is layer 0. Objects are numbered by the slicer's label IDs, which the printer also
+uses to skip one.
 """
 import math
 import re
@@ -18,6 +19,9 @@ import numpy as np
 
 ARC_CHORD = 0.5  # longest chord, in mm, when an arc is split into straight segments
 WORD = re.compile(r"([A-Z])([-+]?[0-9]*\.?[0-9]+)")
+OBJECT = re.compile(r"printing object (.*) id:\d+ copy \d+")
+LABEL_START = "start printing object, unique label id:"
+LABEL_STOP = "stop printing object, unique label id:"
 
 
 @dataclass
@@ -33,9 +37,11 @@ class Toolpath:
     height: np.ndarray
     layer: np.ndarray
     feature: np.ndarray  # index into features
+    obj: np.ndarray  # the object's label ID, or -1 outside any object
     features: list = field(default_factory=list)
     layer_z: dict = field(default_factory=dict)  # layer number: nozzle height, mm
     settings: dict = field(default_factory=dict)  # the slicer's config block
+    objects: dict = field(default_factory=dict)  # label ID: the object's name
 
     @property
     def layers(self):
@@ -44,9 +50,10 @@ class Toolpath:
     def select(self, mask):
         """A Toolpath of the segments where mask is true."""
         pick = dict((k, getattr(self, k)[mask]) for k in
-                    ("x0", "y0", "x1", "y1", "z", "width", "height", "layer", "feature"))
+                    ("x0", "y0", "x1", "y1", "z", "width", "height", "layer", "feature",
+                     "obj"))
         return Toolpath(**pick, features=self.features, layer_z=self.layer_z,
-                        settings=self.settings)
+                        settings=self.settings, objects=self.objects)
 
     def up_to(self, layer):
         """The segments printed by the end of the given layer."""
@@ -70,15 +77,26 @@ def read_text(path):
     return path.read_text("utf-8", "replace")
 
 
+def plain_names(names):
+    """{label ID: name} without file extensions, and with copies numbered."""
+    out, used = {}, {}
+    for i, name in names.items():
+        name = re.sub(r"\.(stl|step|stp|3mf|obj)$", "", name, flags=re.I)
+        used[name] = used.get(name, 0) + 1
+        out[i] = name if used[name] == 1 else f"{name} {used[name]}"
+    return out
+
+
 def parse(text):
     """Parse G-code text into a Toolpath."""
     cols = dict((k, []) for k in ("x0", "y0", "x1", "y1", "z", "width", "height",
-                                  "layer", "feature"))
+                                  "layer", "feature", "obj"))
     features, layer_z, settings = ["(none)"], {}, {}
     x = y = z = 0.0
     abs_xyz, abs_e, e_pos = True, False, 0.0
     layer, feat, width, height = 0, 0, 0.4, 0.2
     in_config, z_height = False, 0.0
+    objects, name, obj = {}, "object", -1
 
     def add(xa, ya, xb, yb, zz):
         cols["x0"].append(xa)
@@ -90,6 +108,7 @@ def parse(text):
         cols["height"].append(height)
         cols["layer"].append(layer)
         cols["feature"].append(feat)
+        cols["obj"].append(obj)
 
     for raw in text.splitlines():
         line = raw.strip()
@@ -118,6 +137,13 @@ def parse(text):
             elif c.startswith("layer num/total_layer_count:"):
                 layer = int(c.split(":")[1].split("/")[0])
                 layer_z[layer] = z_height
+            elif c.startswith(LABEL_START):
+                obj = int(c.rsplit(":", 1)[1])
+                objects.setdefault(obj, name)
+            elif c.startswith(LABEL_STOP):
+                obj = -1
+            elif OBJECT.match(c):
+                name = OBJECT.match(c).group(1)
             continue
         code = line.split(";", 1)[0].strip()
         if not code:
@@ -173,9 +199,10 @@ def parse(text):
                 add(x, y, nx, ny, nz)
             x, y, z = nx, ny, nz
 
-    arr = dict((k, np.asarray(v, dtype=np.int32 if k in ("layer", "feature")
+    arr = dict((k, np.asarray(v, dtype=np.int32 if k in ("layer", "feature", "obj")
                               else np.float32)) for k, v in cols.items())
-    return Toolpath(**arr, features=features, layer_z=layer_z, settings=settings)
+    return Toolpath(**arr, features=features, layer_z=layer_z, settings=settings,
+                    objects=plain_names(objects))
 
 
 def load(path):

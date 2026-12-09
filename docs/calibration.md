@@ -187,8 +187,11 @@ places the toolhead in any still and says which pixels it covers.
 gray copy of the still and the pixels the toolhead and gantry cover there: where the
 still differs from a background without them, the median of all the grid's stills
 (at any one pixel, the toolhead is in only a few of them). The toolhead's dark lower
-body barely differs from the chamber's dark back wall, so the camera's model adds it: a
-box 60 mm square and 30 mm tall around the nozzle, projected into the frame.
+body barely differs from the chamber's dark back wall, so the camera's model adds it: its
+shape, measured on the grid's stills with about 1 mm to spare, projected into the frame.
+Where the bed and the print can show, that shape alone is the mask. The rest of the
+toolhead and the gantry's rods are higher than the camera, so they can't hide anything
+there, and whatever else changed between the stills is their shadow and reflections.
 
 **Placing the toolhead.** `locate` compares a still with every still in the library, but
 only over pixels where the bed and the print can never appear: those whose line of sight
@@ -219,32 +222,35 @@ what the smear covers.
 
 | Speed | Frames | Placed off the line (median) | Within 10 mm | Smear (median, mid-move) | One still's mask covers (median, worst) |
 |---|---|---|---|---|---|
-| 100 mm/s | 176 | 2.3 mm | 98% | 19 mm | 94%, 75% |
+| 100 mm/s | 176 | 2.3 mm | 98% | 19 mm | 94%, 74% |
 | 250 mm/s | 159 | 2.7 mm | 88% | 38 mm | 86%, 57% |
-| 500 mm/s | 167 | 2.7 mm | 78% | 70 mm | 83%, 49% |
+| 500 mm/s | 167 | 2.7 mm | 78% | 70 mm | 84%, 51% |
 
 The library places a smeared toolhead near the middle of its smear and close to the
 sweep's line. The frames placed farthest off (up to 38 mm) are mostly from sweeps along
 Y, where the whole gantry smears, roughly along the camera's line of sight. The match's
 own mask misses part of a long smear, up to half of it at 500 mm/s, but the masks of all
-the grid stills within 50 mm of the match cover at least 99.4% of it in every frame, at
+the grid stills within 50 mm of the match cover at least 99.8% of it in every frame, at
 every speed tested. So `locate --save` and the library's masks use that 50 mm reach by
 default (`--reach` changes it). A blurred still can then be used as it is, which matters
-because the toolhead is nearly always moving while it prints. The cost is a mask about
-twice the size of one still's, and with the toolhead over the part, a mask that covers
-the part to 10 to 20 mm below the nozzle instead of 3.5 to 5.5 mm.
+because the toolhead is nearly always moving while it prints. The cost is a larger mask,
+which covers more of the part under the toolhead and of the parts around it.
 
-The comparison (`compare.py`) uses the library when it exists, and limits the reach to
-where the layer being printed puts the toolhead: grid points over the layer's outline
-(around all its moves, with one grid step to spare), since straight travels between its
-parts stay inside that outline. If the match itself lies outside the outline, the
-toolhead is elsewhere (purging, parked, or between layers), and the whole reach counts.
-On the column print, the plain 50 mm reach would have left out a median 23% of the
-scored edges, and 88% in the worst still; limited to the layer, 2.3% and 4.8%, and the
-scores moved by at most 3 points. Tried on the sweeps, with each sweep's line standing
-in for a layer, the limited reach still covers at least 99.4% of every smear. Where a
-layer's parts spread over much of the plate, the outline limits little, and the mask
-again reaches into the top of the part under the toolhead.
+Two ways of limiting the reach give that back:
+
+- **To the layer's outline,** in the comparison (`compare.py`): only grid points over the
+  layer being printed count (around all its moves, with one grid step to spare), since
+  straight travels between its parts stay inside that outline. If the match itself lies
+  outside the outline, the toolhead is elsewhere (purging, parked, or between layers), and
+  the whole reach counts. On the column print, the plain 50 mm reach would have left out
+  up to 14.5% of the scored edges; limited to the layer, none. Where a layer's parts
+  spread over much of the plate, the outline limits little.
+- **To the nozzle's path,** in the checks on every still (`toolhead.PathMask`): the
+  G-code's moves, laid out in time, give every stretch of path that the toolhead can cross
+  during one frame. Only the stretches near the match whose library stills, averaged, look
+  like the frame count. On the sweeps, these masks cover at least 99.9% of the smear in 19
+  of 20 frames, and 89% in the worst. In a few frames (37 of 502) no stretch is near the
+  match, and the outline's limit is used.
 
 ![A frame at 500 mm/s, and its mask](images/blur-500-masked.jpg)
 
