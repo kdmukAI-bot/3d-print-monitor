@@ -1,4 +1,4 @@
-# print-watch
+# 3d-print-monitor
 
 ![A thin pin falls over in a recorded print, and the checks flag it](docs/images/splash.webp)
 
@@ -7,15 +7,15 @@ over and sticks to the cone, and 8 seconds later it is flagged. Green: parts whe
 G-code puts them. Red: where the pin should be, and filament where none should be. Yellow:
 the printhead. Drawn by `overlay.py`.*
 
-Failure watching for a Bambu Lab P1S. It connects to the printer over your own network,
+Failure detection for a Bambu Lab P1S. It connects to the printer over your own network,
 with the printer's access code:
 
-- **The watcher** (`print_watch.py`) follows every print. It sends a Telegram alert, with
+- **The monitor** (`monitor.py`) follows every print. It sends a Telegram alert, with
   a picture, when the printer reports an error or when a print is failing, and can pause
   the print. On its own, it asks Claude to judge a still every few minutes.
 - **The checks without AI** (`checks.py`, optional) compare every still, one every second
   or two, with the job's G-code: is each part still standing, and is there filament where
-  none should be? The watcher then asks Claude about what they find, and only now and then
+  none should be? The monitor then asks Claude about what they find, and only now and then
   otherwise. They need your printer's camera calibrated.
 - **The renderer and the comparison** (`render_layer.py`, `compare.py`) draw the print as
   its G-code says it should look at any layer, from the camera's viewpoint, and score how
@@ -31,12 +31,12 @@ printer (`tests/stand_in.py`) replaying a recorded print.
 
 | File | What it is |
 |---|---|
-| `print_watch.py` | The watcher. Standard library only (Pillow for `crop_top` and for timing the last still), unless the checks are on. |
-| `print-watch.service` | A systemd user unit for the watcher. |
-| `config.example.toml` | The settings file, to copy to `~/.config/print-watch/config.toml`. |
+| `monitor.py` | The monitor. Standard library only (Pillow for `crop_top` and for timing the last still), unless the checks are on. |
+| `3d-print-monitor.service` | A systemd user unit for the monitor. |
+| `config.example.toml` | The settings file, to copy to `~/.config/3d-print-monitor/config.toml`. |
 | `printer.py` | The connection to the printer: its state, the camera's stills, the job's file, and Pause. Standard library only. |
 | `certs/bambu-ca.pem` | Bambu Lab's public certificate authorities, to tell that it is a Bambu printer that answers. |
-| `live_checks.py` | Runs the checks without AI on every still of the print in progress, for the watcher. |
+| `live_checks.py` | Runs the checks without AI on every still of the print in progress, for the monitor. |
 | `checks.py` | The checks on one still after another, and when a still can't be judged. |
 | `part_check.py` | Is each part still standing? |
 | `out_of_place.py` | Is there filament where none should be? |
@@ -71,24 +71,24 @@ printer (`tests/stand_in.py`) replaying a recorded print.
   Bambu Handy app. Without it, the alerts still come, and the message at the start of each
   print says that it can't pause.
 - **A Telegram bot** (from BotFather) and the chat ID it should write to, each in a file.
-- **The Claude Code CLI** (`claude`), logged in on a Claude plan; the watcher runs
+- **The Claude Code CLI** (`claude`), logged in on a Claude plan; the monitor runs
   `claude -p` for each check.
-- Python 3.11 or later. The watcher alone needs nothing more; everything else needs numpy,
+- Python 3.11 or later. The monitor alone needs nothing more; everything else needs numpy,
   Pillow, and SciPy:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-mkdir -p ~/.config/print-watch && cp config.example.toml ~/.config/print-watch/config.toml
+mkdir -p ~/.config/3d-print-monitor && cp config.example.toml ~/.config/3d-print-monitor/config.toml
 ```
 
 Then fill in `config.toml`: the printer's address and serial number, the access code's
 file, and the Telegram files.
 
 **The P1S's camera seems to serve one program at a time.** If another program keeps it
-open, the watcher gets no stills, and says so. Turn the camera off there. (Home
+open, the monitor gets no stills, and says so. Turn the camera off there. (Home
 Assistant's Bambu Lab integration has a "Camera" switch for this.)
 
-## The watcher
+## The monitor
 
 It stays connected to the printer, which reports its state as it changes. While a print
 runs, it takes a still every few minutes and asks Claude whether the part is still
@@ -110,18 +110,18 @@ that a person resumed the print, and which objects were skipped, so it doesn't r
 that person has already seen.
 
 Run it as a user service, so it waits for each print, watches it, and waits for the
-next. Edit the paths in `print-watch.service` first:
+next. Edit the paths in `3d-print-monitor.service` first:
 
 ```
-cp print-watch.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now print-watch
+cp 3d-print-monitor.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now 3d-print-monitor
 loginctl enable-linger "$USER"   # start at boot without a login
 ```
 
 Options, on the service's command line:
 
 - `--every`: seconds between Claude's checks (default 180). With the checks without AI
-  on, 900 is enough; if they stop working, the watcher goes back to 180.
+  on, 900 is enough; if they stop working, the monitor goes back to 180.
 - `--model`: the Claude model (default `sonnet`).
 - `--pause-after`: problem checks in a row before it pauses the print (default 2; 0 for
   never).
@@ -132,8 +132,8 @@ Options, on the service's command line:
   `replay.py` and `overlay.py`: about 170 MB per hour of printing.
 - `--once`: one check of the current still, printed, with no alerts.
 
-The log is `~/.cache/print-watch/watch.log`, beside the stills: the last 40 judged ok
-and every one judged a problem.
+The log is `~/.cache/3d-print-monitor/monitor.log`, beside the stills: the last 40 judged
+ok and every one judged a problem.
 
 `crop_top` in the settings cuts the gantry and the toolhead's upper body off each still
 before Claude sees it. On the P1S fitted here, the nozzle's plane is never higher in the
@@ -160,7 +160,7 @@ and the 20 mm above it in view anywhere over the printable area.
 
 ## The checks without AI
 
-With `[checks]` on in the settings, the watcher compares every new still with the job's
+With `[checks]` on in the settings, the monitor compares every new still with the job's
 G-code, which it fetches from the printer:
 
 - **Is each part still standing?** Each object on the plate is drawn as it should look at
@@ -171,7 +171,7 @@ G-code, which it fetches from the printer:
   and anything that turns the filament's color and stays, away from where the parts should
   be, is out of place: strands, debris, a fallen part, or one that moved.
 
-**What happens then.** The watcher asks Claude about it at once, with one picture of the
+**What happens then.** The monitor asks Claude about it at once, with one picture of the
 place before, after, and marked. If Claude sees nothing wrong, it only goes to the log. If
 Claude agrees, or can't be reached, the alert goes out with that picture. A part that is
 down then pauses the print at once. Anything else counts as one failed check, with
@@ -184,7 +184,7 @@ itself. With `--pause-after 0` nothing is paused.
 the toolhead library, all made with your own printer (see
 [docs/calibration.md](docs/calibration.md)). Set `enabled = true` under `[checks]`, run
 the service with the Python in `.venv`, and make Claude's routine checks rarer, with
-`--every 900`. On a Ryzen 5 5600X the watcher then uses about a third of one core,
+`--every 900`. On a Ryzen 5 5600X the monitor then uses about a third of one core,
 and 1 GB of memory.
 
 **Trying them on a recording.** `--record` keeps a print's stills. These then run the
@@ -199,7 +199,7 @@ checks on them, and draw the view at the top of this page or the alert's picture
 
 **How well they work.** The test is one recorded print: eight parts in white PETG, 500
 layers, 3359 stills judged. A 5 mm pin fell over by itself at layer 82. Replayed through
-the watcher, the checks flagged it 8 seconds after it fell, and with Claude's answer,
+the monitor, the checks flagged it 8 seconds after it fell, and with Claude's answer,
 Pause was pressed after 22. In the real print, with only Claude looking every three
 minutes, the first alert took 81 seconds and the pause over four minutes. The other five
 reports were real too: loose filament building up on the cone, then a long strand off the

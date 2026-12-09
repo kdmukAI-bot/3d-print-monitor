@@ -59,7 +59,7 @@ from scipy.spatial import ConvexHull, QhullError, cKDTree
 import moves
 from camera import Camera
 
-LIBRARY = Path.home() / ".local" / "share" / "print-watch" / "toolhead-library.npz"
+LIBRARY = Path.home() / ".local" / "share" / "3d-print-monitor" / "toolhead-library.npz"
 SIZE = (320, 180)  # the library's copies of the stills, a quarter of the frame across
 # The box the bed (and anything printed on it) can occupy, in printer coordinates: the
 # printable area with room for the plate and the bed's frame around it, from the
@@ -417,7 +417,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="make the library from a toolhead grid run")
     b.add_argument("grid", help="the toolhead grid's folder (calibrate.py toolhead)")
-    b.add_argument("--camera", default=str(Path.home() / ".config" / "print-watch" /
+    b.add_argument("--camera", default=str(Path.home() / ".config" / "3d-print-monitor" /
                                            "camera.json"))
     b.add_argument("-o", "--out", default=str(LIBRARY))
     loc = sub.add_parser("locate", help="where the toolhead is in stills")

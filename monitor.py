@@ -7,8 +7,8 @@ change of its state. While a print runs, every --every seconds it takes a still 
 printer's camera and asks Claude (through the Claude Code CLI, on a Claude plan) whether
 the part is still standing and printing cleanly, showing it the slicer's preview of the
 plate as what is being printed. It pauses the print once --pause-after checks in a row see
-a problem. Run as a user service (print-watch.service), it waits for a print, watches it,
-and waits for the next, with the printer switched off in between or not. The finish
+a problem. Run as a user service (3d-print-monitor.service), it waits for a print, watches
+it, and waits for the next, with the printer switched off in between or not. The finish
 message's still is taken after the toolhead parks and before the bed drops.
 
 With [checks] on in the settings, it also compares every still with the job's G-code, part
@@ -17,11 +17,11 @@ picture of the place before, after, and marked. If Claude agrees, or can't be re
 alert goes out. A part that is down then pauses the print at once; anything else counts as
 one problem check, with the next one soon after.
 
-    print_watch.py                  # watch prints, forever
-    print_watch.py --once           # one check now, no alerts
+    monitor.py                  # watch prints, forever
+    monitor.py --once           # one check now, no alerts
 
-Settings are read from ~/.config/print-watch/config.toml (see config.example.toml).
-Stills and a log go to ~/.cache/print-watch/. Standard library only, except that
+Settings are read from ~/.config/3d-print-monitor/config.toml (see config.example.toml).
+Stills and a log go to ~/.cache/3d-print-monitor/. Standard library only, except that
 cropping the stills (crop_top) and timing the finish message's still need Pillow, and the
 checks need what is in requirements.txt.
 """
@@ -45,8 +45,8 @@ from pathlib import Path
 
 from printer import Printer
 
-CONFIG = Path.home() / ".config" / "print-watch" / "config.toml"
-STATE = Path.home() / ".cache" / "print-watch"
+CONFIG = Path.home() / ".config" / "3d-print-monitor" / "config.toml"
+STATE = Path.home() / ".cache" / "3d-print-monitor"
 POLL = 5  # seconds between looks at the printer's state
 EARLY_LAYERS = 25  # unclear stills below this layer don't count toward a notice
 BLIND_CHECKS = 2  # checks in a row with no fresh still before a notice
@@ -104,7 +104,7 @@ def log(msg):
     line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {msg}"
     print(line, flush=True)
     STATE.mkdir(parents=True, exist_ok=True)
-    with open(STATE / "watch.log", "a") as f:
+    with open(STATE / "monitor.log", "a") as f:
         f.write(line + "\n")
 
 
@@ -364,7 +364,7 @@ def start_checks(found, record):
         return None
     # Run as a script, this module is __main__; without this, live_checks would import a
     # second copy of it, with none of the settings.
-    sys.modules.setdefault("print_watch", sys.modules[__name__])
+    sys.modules.setdefault("monitor", sys.modules[__name__])
     try:
         from live_checks import LiveChecks
     except ImportError as e:
@@ -372,7 +372,7 @@ def start_checks(found, record):
         return None
     files = (Path(CHECKS.get(k, d)).expanduser() for k, d in (
         ("camera", CONFIG.parent / "camera.json"),
-        ("toolhead", "~/.local/share/print-watch/toolhead-library.npz")))
+        ("toolhead", "~/.local/share/3d-print-monitor/toolhead-library.npz")))
     checks = LiveChecks(*files, found, record)
     checks.start()
     return checks
@@ -407,7 +407,7 @@ def watch(args, claude):
             gone = time.time()
         elif gone and time.time() - gone > GONE:
             gone = 0  # told
-            telegram(f"The print watcher can't reach the P1S ({PRINTER.why()}), so it isn't "
+            telegram(f"The print monitor can't reach the P1S ({PRINTER.why()}), so it isn't "
                      f"watching {task}.")
         if p["status"] in ("finish", "failed", "idle"):
             final.over.set()
@@ -453,7 +453,7 @@ def watch(args, claude):
                 log(f"layer {p['layer']}/{p['layers']}: no fresh still "
                     f"({'none' if jpeg is None else 'same as the last'})")
                 if blind == BLIND_CHECKS:
-                    telegram(f"The print watcher has had no fresh camera still for "
+                    telegram(f"The print monitor has had no fresh camera still for "
                              f"{blind} checks, so it can't see {task}. The camera serves "
                              f"one program at a time: is it open in another? {where(p)}")
             else:
@@ -482,7 +482,7 @@ def watch(args, claude):
                 else:
                     errors += 1
                     if errors == 3:
-                        telegram(f"The print watcher can't get a judgment: {reason}")
+                        telegram(f"The print monitor can't get a judgment: {reason}")
         try:
             found = problems.get(timeout=POLL)
         except queue.Empty:

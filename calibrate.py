@@ -23,7 +23,7 @@ move shows in the camera's frames 2 to 3 s after it's sent (one frame a second, 
 lag), so after each move the script waits for a frame that differs from the previous
 still, then keeps the second of two fresh frames that agree. A move that never shows (the
 bed out of view, say) is logged as such. Stills are named by the commanded position, with
-a log.jsonl beside them, under ~/.local/share/print-watch/calibration/.
+a log.jsonl beside them, under ~/.local/share/3d-print-monitor/calibration/.
 
 The heights phase moves only the bed, never closer to the nozzle than --min-z (8 mm by
 default, which clears the posts wherever the toolhead is). The toolhead phase first
@@ -56,9 +56,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-import print_watch as pw
+import monitor
 
-OUT = Path.home() / ".local" / "share" / "print-watch" / "calibration"
+OUT = Path.home() / ".local" / "share" / "3d-print-monitor" / "calibration"
 POST_D, POST_H = 8.0, 5.0  # mm
 GRID = np.arange(8.0, 249.0, 24.0)  # post centers in the G-code, mm
 SLICER_Y = -2.0  # where the G-code lands relative to the model, mm (extruder_offset)
@@ -126,7 +126,7 @@ def write_markers(path, n=48):
     rec = np.zeros(len(v), dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
     rec["n"], rec["v"] = normal, v
     with open(path, "wb") as f:
-        f.write(b"print-watch calibration markers".ljust(80))
+        f.write(b"3d-print-monitor calibration markers".ljust(80))
         f.write(struct.pack("<I", len(v)))
         f.write(rec.tobytes())
     return len(posts())
@@ -154,12 +154,12 @@ class Printer:
     def start(self):
         if not self.go:
             return
-        p = pw.printer()
+        p = monitor.printer()
         if p["status"] not in IDLE:
             sys.exit(f"the printer isn't idle (print status {p['status']}); nothing sent")
         if p["signed"]:
             sys.exit("the printer refuses commands: turn on its Developer Mode")
-        pw.PRINTER.light()
+        monitor.PRINTER.light()
         # The scene as it is, so the first move has to show before a still is kept.
         time.sleep(2)
         self.fresh()
@@ -199,7 +199,7 @@ class Printer:
         if self.sent <= SHOWN:
             print("  " + line)
         if self.go:
-            pw.PRINTER.send(line)
+            monitor.PRINTER.send(line)
 
     def fresh(self, timeout=10, stop=None):
         """The camera's next new frame (None if stop is set first)."""
@@ -207,7 +207,7 @@ class Printer:
         while time.time() - t0 < timeout:
             if stop is not None and stop.is_set():
                 return None
-            jpeg = pw.PRINTER.still()
+            jpeg = monitor.PRINTER.still()
             if jpeg:
                 h = hashlib.md5(jpeg).hexdigest()
                 if h != self.frame_hash:
@@ -431,7 +431,7 @@ def blur(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--config", default=str(pw.CONFIG))
+    ap.add_argument("--config", default=str(monitor.CONFIG))
     sub = ap.add_subparsers(dest="phase", required=True)
     m = sub.add_parser("markers", help="write the marker model (STL)")
     m.add_argument("-o", "--out", default="markers.stl")
@@ -459,7 +459,7 @@ def main():
         n = write_markers(args.out)
         print(f"wrote {args.out}: {n} posts")
         return
-    pw.load_config(args.config)
+    monitor.load_config(args.config)
     dict(heights=heights, toolhead=toolhead, blur=blur)[args.phase](args)
 
 

@@ -6,7 +6,7 @@ the printer.
     render_now.py -o now.png
     render_now.py --gcode job.gcode.3mf -o now.png    # G-code from elsewhere
 
-The camera's model comes from ~/.config/print-watch/camera.json (fit_camera.py), or
+The camera's model comes from ~/.config/3d-print-monitor/camera.json (fit_camera.py), or
 cameras/p1s.json beside this script.
 """
 import argparse
@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image
 
 import compare
-import print_watch as pw
+import monitor
 import render_layer
 import toolpath
 from camera import Camera
@@ -27,11 +27,11 @@ HERE = Path(__file__).resolve().parent
 def fetch_gcode():
     """The current job's file from the printer, saved."""
     try:
-        data = pw.PRINTER.job()
+        data = monitor.PRINTER.job()
     except (OSError, EOFError, ValueError) as e:
         sys.exit(f"{e}; use --gcode")
-    pw.STATE.mkdir(parents=True, exist_ok=True)
-    path = pw.STATE / "job.gcode"
+    monitor.STATE.mkdir(parents=True, exist_ok=True)
+    path = monitor.STATE / "job.gcode"
     path.write_bytes(data)
     return path
 
@@ -40,22 +40,22 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--gcode", help="the job's G-code, instead of the printer's copy")
     ap.add_argument("--camera", help="the camera's model (default: see above)")
-    ap.add_argument("--config", default=str(pw.CONFIG), help="the settings file")
+    ap.add_argument("--config", default=str(monitor.CONFIG), help="the settings file")
     ap.add_argument("--color", choices=("filament", "feature"), default="filament")
     ap.add_argument("-o", "--out", default="now.png")
     args = ap.parse_args()
-    pw.load_config(args.config)
+    monitor.load_config(args.config)
 
-    cam_path = args.camera or next(p for p in (Path(pw.CONFIG).parent / "camera.json",
+    cam_path = args.camera or next(p for p in (Path(monitor.CONFIG).parent / "camera.json",
                                                HERE / "cameras" / "p1s.json") if p.exists())
     cam = Camera.load(cam_path)
-    layer, still = pw.printer()["layer"], pw.snapshot()
+    layer, still = monitor.printer()["layer"], monitor.snapshot()
     if layer is None or still is None:
         sys.exit("can't get the layer or a still from the printer")
     tp = toolpath.load(args.gcode or fetch_gcode())
     if layer not in tp.layer_z:
         sys.exit(f"the printer reports layer {layer}; the G-code has 1 to {tp.layers}")
-    still_path = pw.save(still, f"render-L{layer}")
+    still_path = monitor.save(still, f"render-L{layer}")
 
     pts, normals, feats = render_layer.surface_points(tp, layer)
     if args.color == "feature":

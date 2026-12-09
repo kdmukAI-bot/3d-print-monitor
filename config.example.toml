@@ -1,4 +1,4 @@
-# print-watch settings. Copy to ~/.config/print-watch/config.toml and fill in.
+# 3d-print-monitor settings. Copy to ~/.config/3d-print-monitor/config.toml and fill in.
 
 [printer]
 # The printer's address on your network. Reserve it in your router, so it doesn't change.
@@ -7,12 +7,12 @@ host = "192.168.1.50"
 # made out to it.
 serial = "01P00A000000000"
 # The access code (the printer's screen, network settings), in a file only you can read.
-access_code_file = "~/.config/print-watch/access-code"
+access_code_file = "~/.config/3d-print-monitor/access-code"
 
 [telegram]
 # A bot's token (from BotFather) and the chat it should write to, each in its own file.
-token_file = "~/.config/print-watch/telegram-bot-token"
-chat_id_file = "~/.config/print-watch/telegram-chat-id"
+token_file = "~/.config/3d-print-monitor/telegram-bot-token"
+chat_id_file = "~/.config/3d-print-monitor/telegram-chat-id"
 
 [camera]
 # Rows to cut from the top of each still before Claude sees it: the gantry and the
@@ -24,8 +24,8 @@ crop_top = 0
 [checks]
 # Compare every still with the job's G-code, part by part and without AI. Needs the
 # packages in requirements.txt, and your own printer's calibration (docs/calibration.md):
-# the fitted camera and the toolhead library. The watcher asks Claude about what this
+# the fitted camera and the toolhead library. The monitor asks Claude about what this
 # finds, so its routine checks can be further apart (--every 900).
 enabled = false
-camera = "~/.config/print-watch/camera.json"
-toolhead = "~/.local/share/print-watch/toolhead-library.npz"
+camera = "~/.config/3d-print-monitor/camera.json"
+toolhead = "~/.local/share/3d-print-monitor/toolhead-library.npz"

@@ -1,11 +1,11 @@
 # Calibrating the camera
 
-print-watch draws the print as its G-code says it should look, from the chamber camera's
-own viewpoint, and compares that drawing with the camera's still. For the drawing to
-land on the real part, it needs a model of the camera: where it sits, where it points,
-and how its fisheye lens bends the view. This page covers how that model is measured
-(the calibration run and `fit_markers.py`), how to tell a good fit from a bad one, and
-what the same run captures for finding the toolhead in a still.
+3d-print-monitor draws the print as its G-code says it should look, from the chamber
+camera's own viewpoint, and compares that drawing with the camera's still. For the drawing
+to land on the real part, it needs a model of the camera: where it sits, where it points,
+and how its fisheye lens bends the view. This page covers how that model is measured (the
+calibration run and `fit_markers.py`), how to tell a good fit from a bad one, and what the
+same run captures for finding the toolhead in a still.
 
 One run calibrates one printer. Mounts and lenses vary a little from printer to printer,
 so start from `cameras/p1s.json` but fit your own, and fit again if the camera gets
@@ -27,9 +27,9 @@ the nozzle. The nearest post is about 50 mm from the lens, the farthest about 35
 
 ## What you need
 
-- The printer idle, in Developer Mode, and with `~/.config/print-watch/config.toml` filled
-  in, as for the watcher (see the README). Stop the watcher for the run, since the camera
-  seems to serve one program at a time.
+- The printer idle, in Developer Mode, and with `~/.config/3d-print-monitor/config.toml`
+  filled in, as for the monitor (see the README). Stop the monitor for the run, since the
+  camera seems to serve one program at a time.
 - White or pale filament: the posts are found by being lighter than the plate.
 - The darkest plate you have, if it's smooth and black. The run here used a speckled,
   textured plate, and most of the work in finding the posts goes into telling post from
@@ -45,7 +45,7 @@ the nozzle. The nearest post is about 50 mm from the lens, the farthest about 35
 
 `calibrate.py` sends the printer one G-code line at a time while it is idle, waits for the
 camera to show the move, and keeps a still. Each phase writes its stills to a new folder
-under `~/.local/share/print-watch/calibration/`, named by phase and time, with a
+under `~/.local/share/3d-print-monitor/calibration/`, named by phase and time, with a
 `log.jsonl` saying where the bed or toolhead was for each still. Without `--go`, a phase
 only prints what it would send. Every move is checked against the phase's limits before it
 is sent.
@@ -83,9 +83,9 @@ Two things to watch:
 
 ```
 .venv/bin/python fit_markers.py markers.gcode.3mf \
-    ~/.local/share/print-watch/calibration/heights-<posts> \
-    --empty ~/.local/share/print-watch/calibration/heights-<empty> \
-    --init cameras/p1s.json -o ~/.config/print-watch/camera.json --show overlays/
+    ~/.local/share/3d-print-monitor/calibration/heights-<posts> \
+    --empty ~/.local/share/3d-print-monitor/calibration/heights-<empty> \
+    --init cameras/p1s.json -o ~/.config/3d-print-monitor/camera.json --show overlays/
 ```
 
 It takes about 4 minutes, in three parts.
@@ -175,13 +175,13 @@ quarter inch of the printable area, and `toolhead.py` turns those into a library
 places the toolhead in any still and says which pixels it covers.
 
 ```
-.venv/bin/python toolhead.py build ~/.local/share/print-watch/calibration/toolhead-<time>
+.venv/bin/python toolhead.py build ~/.local/share/3d-print-monitor/calibration/toolhead-<time>
 .venv/bin/python toolhead.py locate still.jpg --save marked.png
 ```
 
 `build` takes about 15 seconds. It needs the fitted camera (`--camera`, by default
-`~/.config/print-watch/camera.json`) and writes the library to
-`~/.local/share/print-watch/toolhead-library.npz`.
+`~/.config/3d-print-monitor/camera.json`) and writes the library to
+`~/.local/share/3d-print-monitor/toolhead-library.npz`.
 
 **What each grid point covers.** For each grid point, the library keeps a quarter-size
 gray copy of the still and the pixels the toolhead and gantry cover there: where the
@@ -209,7 +209,7 @@ print the toolhead was placed within 2.2 mm of the layer it was printing.
 ## The blur test
 
 ```
-.venv/bin/python toolhead.py blur ~/.local/share/print-watch/calibration/blur-<time>
+.venv/bin/python toolhead.py blur ~/.local/share/3d-print-monitor/calibration/blur-<time>
 ```
 
 The camera's frames each record about 0.15 s of motion, so a moving toolhead smears

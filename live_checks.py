@@ -1,5 +1,5 @@
 """The checks that need no AI, on every still of the print in progress. Runs in a thread
-beside the watcher (print_watch.py, with [checks] on in the settings) and hands it what
+beside the monitor (monitor.py, with [checks] on in the settings) and hands it what
 they find.
 """
 import csv
@@ -13,7 +13,7 @@ from pathlib import Path
 from PIL import Image
 
 import overlay
-import print_watch as pw
+import monitor
 import toolhead
 import toolpath
 from camera import Camera
@@ -39,11 +39,11 @@ def fetch_job():
     for _ in range(JOB_TRIES):
         try:
             with tempfile.NamedTemporaryFile(suffix=".gcode") as f:
-                f.write(pw.PRINTER.job())
+                f.write(monitor.PRINTER.job())
                 f.flush()
                 return toolpath.read_text(f.name)
         except (OSError, EOFError, ValueError) as e:
-            pw.log(f"no G-code for the checks yet: {e}")
+            monitor.log(f"no G-code for the checks yet: {e}")
         time.sleep(JOB_EVERY)
     raise ValueError("no G-code for this print")
 
@@ -63,14 +63,14 @@ class LiveChecks(threading.Thread):
     def run(self):
         try:
             self.check()
-        except Exception as e:  # the watcher then goes back to asking Claude more often
-            pw.log(f"the checks on every still stopped: {e!r}")
+        except Exception as e:  # the monitor then goes back to asking Claude more often
+            monitor.log(f"the checks on every still stopped: {e!r}")
 
     def check(self):
         job = Job(fetch_job(), Camera.load(self.camera))
         checks = Checks(job, toolhead.Library.load(self.library))
         drawing, history = overlay.Overlay(job), overlay.History(job)
-        pw.log(f"checking every still for: {', '.join(job.checked)}")
+        monitor.log(f"checking every still for: {', '.join(job.checked)}")
         waiting, told = [], 0.0  # waiting: problems whose picture needs an open view
         for now, jpeg, layer, status, stage in self.stills():
             image = Image.open(io.BytesIO(jpeg)).convert("RGB")
@@ -86,7 +86,7 @@ class LiveChecks(threading.Thread):
             if look.failed or look.strange and now - told > QUIET:
                 waiting.append((number, self.describe(look), bool(look.failed)))
                 told = now
-                pw.log(f"layer {layer}: {waiting[-1][1]}")
+                monitor.log(f"layer {layer}: {waiting[-1][1]}")
             for w in list(waiting):
                 after = history.after(w[0])
                 if after is not None:
@@ -106,7 +106,7 @@ class LiveChecks(threading.Thread):
         over."""
         last = None
         while not self.over.is_set():
-            p, jpeg = pw.PRINTER.state(), pw.snapshot()
+            p, jpeg = monitor.PRINTER.state(), monitor.snapshot()
             layer, self.skip = p["layer"], p["skipped"]
             if jpeg is None or jpeg == last or layer is None:
                 self.over.wait(BETWEEN if jpeg else 10)

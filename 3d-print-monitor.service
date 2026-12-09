@@ -1,0 +1,15 @@
+[Unit]
+Description=Print monitor (camera stills judged by Claude, Telegram alerts)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+# Change the two paths to where the repo is (%h is your home folder). The monitor needs
+# the claude CLI on PATH, or in ~/.local/bin.
+ExecStart=%h/3d-print-monitor/.venv/bin/python %h/3d-print-monitor/monitor.py --every 180 --pause-after 2
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=default.target

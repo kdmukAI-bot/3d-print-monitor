@@ -1,6 +1,6 @@
-# For everything but the watcher alone: the checks without AI, the renderer, the camera fit,
-# and the comparison. The watcher's crop_top and the timing of its last still use Pillow.
-# The watcher alone needs only Python 3.11 or later.
+# For everything but the monitor alone: the checks without AI, the renderer, the camera fit,
+# and the comparison. The monitor's crop_top and the timing of its last still use Pillow.
+# The monitor alone needs only Python 3.11 or later.
 numpy>=1.26
 Pillow>=10
 scipy>=1.11
