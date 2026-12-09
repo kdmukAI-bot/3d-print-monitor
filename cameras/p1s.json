@@ -1,0 +1,18 @@
+{
+  "x": -30.8247,
+  "y": 33.8691,
+  "z": 20.9426,
+  "yaw": 59.7441,
+  "pitch": 10.3774,
+  "roll": -0.2544,
+  "f": 843.8928,
+  "u0": 666.0289,
+  "v0": 337.7536,
+  "k1": -0.1302,
+  "k2": 0.1472,
+  "k3": -0.17762,
+  "k4": 0.06712,
+  "width": 1280,
+  "height": 720,
+  "note": "One Bambu Lab P1S's chamber camera (in the left wall, near the front), fitted with fit_markers.py from 98 stills of 119 printed posts at bed heights 8 to 202 mm below the nozzle: median error 0.6 px, under 4.3 px on posts held out of the fit. A starting point for another P1S: refit from your own calibration run, since mounts and lenses vary a little."
+}
