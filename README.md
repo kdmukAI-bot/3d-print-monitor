@@ -1,0 +1,215 @@
+# print-watch
+
+Failure watching for a Bambu Lab P1S, through Home Assistant, in two parts:
+
+- **The watcher** (`print_watch.py`) follows every print. It sends a Telegram alert, with
+  the camera's still, when the printer reports an error or when Claude, judging a still
+  every few minutes, sees a failed print. After two failed checks in a row it presses
+  the printer's Pause button.
+- **The renderer and the comparison** (`render_layer.py`, `compare.py`) draw the print
+  as its G-code says it should look at the current layer, from the camera's own
+  viewpoint, and score how well the camera's still matches that render by comparing
+  edges. No color matching and no AI are involved, so the check works with any filament
+  the camera can tell from the plate. The comparison isn't part of the watcher yet.
+
+It was built and tested on one P1S, with the ha-bambulab integration 2.4.1 and its
+1280 x 720 chamber camera. The X1 series shares the layout (a bed that drops, a toolhead
+that moves only in X and Y) and should need only its own camera fit, but hasn't been
+tried.
+
+| File | What it is |
+|---|---|
+| `print_watch.py` | The watcher. Standard library only (Pillow for `crop_top` and for timing the last still). |
+| `print-watch.service` | A systemd user unit for the watcher. |
+| `config.example.toml` | The settings file, to copy to `~/.config/print-watch/config.toml`. |
+| `toolpath.py` | Reads the printer's G-code (`.gcode` or `.gcode.3mf`) into extrusion segments. |
+| `camera.py` | The camera's model: position, direction, and a fisheye lens. |
+| `fit_markers.py` | Fits the camera's model from the calibration run's marker stills. |
+| `fit_camera.py` | A quicker fit from stills of a print in progress, less exact away from the part. |
+| `render_layer.py` | Renders the print at a layer from the camera's viewpoint, beside the still. |
+| `compare.py` | Scores a still against the render by its outline edges. |
+| `render_now.py` | The above for the print in progress, from Home Assistant. |
+| `calibrate.py` | The calibration run: a marker model, and stills at known bed heights and toolhead positions. |
+| `toolhead.py` | Places the toolhead in a still and masks what it covers, from the calibration's toolhead stills; the blur test. |
+| `cameras/p1s.json` | One P1S's fitted camera, a starting point for another. |
+| `docs/calibration.md` | Calibrating the camera: the calibration run, the fit, the toolhead library, and the blur test. |
+| `docs/knowledge/` | Notes on the P1S camera's geometry, the traps found fitting it, and checks without AI that aren't in the code yet. |
+
+## Setup
+
+- **Home Assistant** with the [ha-bambulab](https://github.com/greghesp/ha-bambulab)
+  integration and the printer added (LAN mode works). Make a long-lived access token
+  (your profile, Security tab) and save it in a file only you can read.
+- **A Telegram bot** (from BotFather) and the chat ID it should write to, each in a file.
+- **The Claude Code CLI** (`claude`), logged in on a Claude plan; the watcher runs
+  `claude -p` for each check.
+- Python 3.11 or later. The watcher needs nothing more; the renderer, fit, and
+  comparison need numpy, Pillow, and SciPy:
+
+```
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+mkdir -p ~/.config/print-watch && cp config.example.toml ~/.config/print-watch/config.toml
+```
+
+Then fill in `config.toml`: Home Assistant's address, the token's file, the printer's
+entity prefix (from an entity such as `sensor.p1s_<serial>_print_status`), and the
+Telegram files.
+
+## The watcher
+
+Every 30 seconds it reads the printer's state from Home Assistant. While a print runs,
+it takes a still every few minutes and asks Claude whether the part is still standing
+and printing cleanly. Each check sends the still, the last still judged ok, the slicer's
+preview of the plate (Home Assistant's cover image for the printer), and the current
+layer.
+
+It writes to Telegram only when something needs attention: a problem (the first two
+checks in a row, then every fifth), a printer or HMS error, three unclear stills in a
+row past the first layers, two checks with no fresh still (Home Assistant lost the
+camera and serves the same frame), or three checks with no answer from Claude. It also
+sends one message, with a still, when it starts watching a print and one when the print
+ends. The last still is taken once the toolhead has parked and before the bed drops, while
+the print is still in view. Routine checks go only to its log.
+
+Run it as a user service, so it waits for each print, watches it, and waits for the
+next. Edit the paths in `print-watch.service` first:
+
+```
+cp print-watch.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now print-watch
+loginctl enable-linger "$USER"   # start at boot without a login
+```
+
+Options, on the service's command line:
+
+- `--every`: seconds between camera checks (default 180).
+- `--model`: the Claude model (default `sonnet`).
+- `--pause-after`: problem checks in a row before it pauses the print (default 2; 0 for
+  never). After a resume it counts afresh.
+- `--part`: what is printing, in words, added to the plate preview. For an unusual part,
+  say which way intended features (pockets, holes, overhangs) face, so they aren't taken
+  for damage.
+- `--once`: one check of the current still, printed, with no alerts.
+
+The log is `~/.cache/print-watch/watch.log`, beside the stills: the last 40 judged ok
+and every one judged a problem.
+
+`crop_top` in the settings cuts the gantry and the toolhead's upper body off each still
+before Claude sees it. On the P1S fitted here, the nozzle's plane is never higher in the
+frame than row 235, and 20 mm above it never higher than row 188, so 175 keeps the nozzle
+and the 20 mm above it in view anywhere over the printable area.
+
+### Choices
+
+- **Claude Sonnet,** because the judgment is visual and the scene is busy: a fixed
+  wide-angle camera, a bed that sinks as the part grows, a toolhead that hides part of
+  the frame, glue marks on the plate. Haiku is cheaper but more likely to miss a tangle
+  of strands or raise false alarms. A check takes about 6 seconds.
+- **`claude -p` on a plan, not the API.** The images go in as base64 blocks in one
+  `--input-format stream-json` message, so Claude needs no tools (`--tools ""`), and
+  `--system-prompt` replaces Claude Code's own prompt. `--bare` would skip more start-up
+  but accepts only an API key.
+- **A still every 3 minutes.** For a tall, thin part printing at about 12 seconds a
+  layer, that is about 3 mm of height: if the part falls, little plastic goes into the
+  air before the next check.
+- **Through Home Assistant,** not the printer directly: the integration already holds
+  the printer's access code and connection, and gives the camera, the state, and the
+  Pause button over one REST API. The watcher polls it rather than being triggered by
+  it, so Home Assistant never needs to reach the machine running the watcher.
+
+## Rendering what should be there
+
+The G-code says exactly where the plastic should be, and on the P1S the bed drops one
+layer height per layer while the toolhead moves only in X and Y. So the layer being
+printed always lies in the nozzle's plane, fixed in the camera's frame, and the part
+printed so far sits just under it. With the camera's position, direction, and lens
+known, the part can be drawn as it should look at any layer and compared with the still.
+
+**The G-code.** ha-bambulab downloads each job's file from the printer when the print
+starts. Version 2.4 keeps it under `/local/media/ha-bambulab/<serial>/prints/`, named in
+the printer's `gcode_file_downloaded` sensor; `render_now.py` fetches it from there.
+(That folder is served without a login in 2.4; the 3.0 release moves the cache, so use
+`--gcode` with a copy from the slicer or the printer.) Any `.gcode` or `.gcode.3mf` from
+Bambu Studio or OrcaSlicer works, arcs included.
+
+**The camera.** `cameras/p1s.json` is one P1S's fit, and enough to try the renderer and
+the comparison. Mounts and lenses vary, so fit your own (and refit if the camera is
+bumped); see [docs/calibration.md](docs/calibration.md). The toolhead library that the
+same calibration makes is optional. None is included, because it only fits the camera it
+was made with: with stills shifted as if that camera pointed one degree higher or lower,
+the toolhead was placed more than 25 mm off in about a quarter of them.
+
+**Render and compare:**
+
+```
+.venv/bin/python render_now.py -o now.png       # the print in progress
+.venv/bin/python render_layer.py job.gcode.3mf --camera camera.json --layer 243 \
+    --still still.jpg -o out.png                # any still; --color feature for slicer colors
+.venv/bin/python compare.py job.gcode.3mf --camera camera.json --still still.jpg:243 \
+    --save marked.png                           # edges: green seen, red missing, blue hidden
+```
+
+The comparison scores the share of the render's outline edges that the still shows at
+the same place, facing the same way. The toolhead never reaches below the nozzle's plane,
+and the camera sits only about 20 mm above that plane, so while the toolhead is over the
+part it can hide only the outline within a few millimeters of the plane. Edges closer
+than `--clear` mm (default 8) are left out.
+
+The toolhead can also stand between the camera and the part: printing the near side of
+a wide part, or another part nearer the camera. With the toolhead library built from
+the calibration run (see [docs/calibration.md](docs/calibration.md)), the comparison finds
+the toolhead in the still and leaves out the edges it may cover, its motion blur
+included (`--no-toolhead` turns this off).
+
+Edges more than `--depth` mm below the plane (default 50) are left out too: a part that
+falls or shifts shows near the top anyway.
+
+On a 4.4 hour print (a white PETG column, with a round base and a triangular post), with
+the camera fitted from the calibration markers (which never saw this print), the 34
+stills from layer 69 to layer 496 scored 95 to 100%. The 9 later stills scored 78 to 91%:
+by then the column's post stood in front of the chamber's white air filter box, and white
+against white shows no edge. Stand-ins for failures scored far lower: the empty plate 1
+to 13%, the expected part moved 5 mm 2 to 69% (median 10 to 17%), moved 10 mm 0 to 41%
+(median 7 to 17%).
+
+Layer 430 of that print (`render_layer.py`, cropped), which scored 100%: the still, and
+the render drawn over it, outlined in cyan. The yellow line is the printable area's edges
+at the bed's height.
+
+![Layer 430 of the column print: the still, and the render over it](docs/images/column-render-layer430.jpg)
+
+### Limits
+
+- The first 8 mm of a print have nothing far enough under the nozzle to score.
+- A part that stops growing (a clog) shows slowly: its missing top has to sink 8 mm
+  before it is scored, and on a straight-sided part the band from 8 to 50 mm looks much
+  the same either way (a still scored as 57 layers further on still scored 70 to 80%).
+- The camera's model is fitted to points from the nozzle's plane down to 200 mm below
+  it. Above the plane (the frame's top third) nothing was measured, so it is only
+  extended there.
+- Both camera fits need light plastic on the plate; the comparison doesn't.
+- A light part loses its outline where it stands in front of the chamber's white air
+  filter box, which lowers its score.
+- A part that comes loose but stays in place, and strands close to the nozzle, look
+  like a good print to the comparison.
+- Leaving out what the toolhead covers costs a lot on a plate with several parts: the
+  masks are wide enough that, with eight parts on the plate, only about three could be
+  scored in an average still. With one part, the scores moved by at most 3 points.
+- The render's shading only approximates the chamber's lights; the comparison uses
+  outlines, not shading.
+
+## Calibrating the camera
+
+The renderer needs a model of the camera: where it sits, where it points, and its lens.
+`cameras/p1s.json` is one P1S's, a starting point; fit your own from a calibration run
+(white posts printed over the whole plate, seen with the bed at many heights), with
+`calibrate.py` and `fit_markers.py`. The model then places the posts to within about
+half a pixel. [docs/calibration.md](docs/calibration.md) has the steps, how the fit
+works, how to tell a good fit, and why a fit from an ordinary print (`fit_camera.py`)
+isn't enough.
+
+![The fitted model's outline of every calibration post](docs/images/fit-bed-8mm.jpg)
+
+## License
+
+MIT; see `LICENSE`.
