@@ -43,6 +43,7 @@ EARLY_LAYERS = 25  # unclear stills below this layer don't count toward a notice
 BLIND_CHECKS = 2  # checks in a row with no fresh still before a notice
 HA_DOWN_POLLS = 10  # polls in a row with no printer state, in a print, before a notice
 END_POLL = 3  # seconds between looks for the end of the last layer
+PAUSE_TAKES = 120  # seconds for the printer to say that it has paused, before a notice
 STEADY = 2.0  # gray levels: if two stills differ less, nothing moved (noise alone: 0.9)
 PARKED_BY = 25  # seconds after the last layer; a steady view later may be the lowered bed
 
@@ -78,6 +79,8 @@ Don't call a small cosmetic flaw a problem. When an earlier still that was judge
 is given too, use it to see what changed."""
 
 TOOLHEAD_HIDES = "The toolhead may hide part of it in some stills."
+RESUMED = """A person has looked at the print since it was paused, and resumed it. What
+the earlier still shows is fine to go on with, so only something new is a problem."""
 
 
 def log(msg):
@@ -138,6 +141,26 @@ def save(jpeg, tag):
     for old in stills[:-40]:  # keep the last 40 good stills; keep every problem still
         old.unlink()
     return path
+
+
+def skipped_objects(otherwise):
+    """The label IDs of the objects that the printer is skipping."""
+    try:
+        a = ha(f"/api/states/sensor.{PRINTER}_skipped_objects")["attributes"]
+        return [int(i) for i in a["objects"]]
+    except (OSError, KeyError, TypeError, ValueError):
+        return otherwise
+
+
+def skipped_note():
+    """For Claude: the names of the objects that the printer is skipping, or nothing."""
+    try:
+        names = ha(f"/api/states/sensor.{PRINTER}_printable_objects")["attributes"]["objects"]
+        names = [names[str(i)] for i in skipped_objects([]) if str(i) in names]
+    except (OSError, KeyError, TypeError, ValueError):
+        return ""
+    return (f" Skipped on purpose, so missing or unfinished: {', '.join(names)}."
+            if names else "")
 
 
 def cover():
@@ -321,6 +344,14 @@ def pause():
         return False
 
 
+def pause_and_tell():
+    """Press Pause and send a message: the time of the press, or None if it failed."""
+    done = pause()
+    telegram("Pressed Pause on the P1S." if done else
+             "Tried to pause the P1S, but it failed.")
+    return time.time() if done else None
+
+
 def where(p):
     try:
         layer, layers = int(float(p["layer"])), int(float(p["layers"]))
@@ -340,7 +371,8 @@ def once(args, claude):
         sys.exit(1)
     path = save(jpeg, "once")
     t = time.time()
-    status, reason = judge(jpeg, None, cover(), args.part, where(p), args.model, claude)
+    status, reason = judge(jpeg, None, cover(), args.part, where(p) + skipped_note(),
+                           args.model, claude)
     log(f"{status}: {reason} ({time.time() - t:.0f} s, {path})")
 
 
@@ -366,7 +398,9 @@ def watch(args, claude):
     log(f"print started: {task}")
     final = FinishStill()
     final.start()
-    earlier, strikes, unclear, errors, paused, flagged = None, 0, 0, 0, False, False
+    note = ""  # what Claude should know besides the layer
+    halted, pressed = False, None  # the printer is paused; when this pressed Pause
+    earlier, strikes, unclear, errors, flagged = None, 0, 0, 0, False
     last_check, last_jpeg, blind, no_state = 0.0, None, 0, 0
     while True:
         p = printer()
@@ -386,10 +420,18 @@ def watch(args, claude):
                 telegram(f"{task} on the P1S ended: {p['status']}.", snapshot())
             log(f"print ended: {p['status']}")
             return
-        if p["status"] == "running" and paused:
-            # Resumed after a pause: start counting again, and pause again if needed.
+        if p["status"] == "pause":
+            halted = True
+        elif p["status"] == "running" and halted:
+            # Whoever paused it: start counting again, and pause again if needed.
             log("resumed after a pause")
-            paused, strikes = False, 0
+            halted, pressed, strikes = False, None, 0
+            earlier, note = snapshot(), f" {RESUMED}"
+            last_check = time.time()
+        elif p["status"] == "running" and pressed and time.time() - pressed > PAUSE_TAKES:
+            telegram(f"Pressed Pause, but the P1S still says that it is printing {task}.")
+            log("the pause didn't take")
+            pressed = None
         if (p["error"] == "on" or p["hms"] == "on") and not flagged:
             telegram(f"The P1S reports an error on {task} (print error {p['error']}, "
                      f"HMS {p['hms']}). {where(p)}", snapshot())
@@ -409,8 +451,8 @@ def watch(args, claude):
                              f"{blind} checks, so it can't see {task}. {where(p)}")
             else:
                 blind, last_jpeg = 0, jpeg
-                status, reason = judge(jpeg, earlier, cover(), args.part, where(p),
-                                       args.model, claude)
+                status, reason = judge(jpeg, earlier, cover(), args.part,
+                                       where(p) + skipped_note() + note, args.model, claude)
                 save(jpeg, status)
                 log(f"layer {p['layer']}/{p['layers']}: {status}: {reason}")
                 if status == "ok":
@@ -421,10 +463,8 @@ def watch(args, claude):
                         telegram(f"Possible failure on {task} ({strikes} check"
                                  f"{'s' if strikes > 1 else ''} in a row): {reason} "
                                  f"{where(p)}", jpeg)
-                    if args.pause_after and strikes >= args.pause_after and not paused:
-                        paused = pause()
-                        telegram("Pressed Pause on the P1S." if paused else
-                                 "Tried to pause the P1S, but it failed.")
+                    if args.pause_after and strikes >= args.pause_after and not pressed:
+                        pressed = pause_and_tell()
                 elif status == "unclear":
                     # The first few millimeters are too thin to see from the camera.
                     if int(float(p["layer"] or 0)) >= EARLY_LAYERS:
