@@ -12,12 +12,19 @@ Pause button once --pause-after checks in a row see a problem. Run as a user ser
 (print-watch.service), it waits for a print, watches it, and waits for the next. The
 finish message's still is taken after the toolhead parks and before the bed drops.
 
+With [checks] on in the settings, it also compares every still with the job's G-code, part
+by part and without AI (live_checks.py). What that finds goes to Claude at once, with a
+picture of the place before, after, and marked. If Claude agrees, or can't be reached, the
+alert goes out. A part that is down then pauses the print at once; anything else counts as
+one problem check, with the next one soon after.
+
     print_watch.py                  # watch prints, forever
     print_watch.py --once           # one check now, no alerts
 
 Settings are read from ~/.config/print-watch/config.toml (see config.example.toml).
 Stills and a log go to ~/.cache/print-watch/. Standard library only, except that
-cropping the stills (crop_top) and timing the finish message's still need Pillow.
+cropping the stills (crop_top) and timing the finish message's still need Pillow, and the
+checks need what is in requirements.txt.
 """
 import argparse
 import base64
@@ -25,6 +32,7 @@ import datetime
 import io
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
@@ -32,6 +40,7 @@ import threading
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -54,6 +63,8 @@ HA_TOKEN = Path()
 TELEGRAM_TOKEN = Path()
 TELEGRAM_CHAT = Path()
 CROP_TOP = 0  # rows cut from the top of each still before Claude sees it
+CHECKS = {}  # the [checks] table
+OFTEN = 180  # seconds between Claude's checks, at most, while the others aren't working
 
 SYSTEM = """You check stills from the camera inside a Bambu Lab P1S 3D printer, looking
 for a failed print. Reply with one JSON object and nothing else:
@@ -79,6 +90,13 @@ Don't call a small cosmetic flaw a problem. When an earlier still that was judge
 is given too, use it to see what changed."""
 
 TOOLHEAD_HIDES = "The toolhead may hide part of it in some stills."
+FOUND = """A program compares every still with the print's G-code. It just reported:
+{what}. This picture shows the place: from top to bottom, before it happened (this panel
+may be missing), after, and the same view marked. The first two are as the camera saw
+them. In the marked one, green outlines are where parts should be, a red ghost is a part
+that should be there and isn't, and what the program takes for misplaced filament has a
+red rim. The program can be fooled by light, reflections, or a hand in the chamber. Judge
+from the unmarked panels whether it is right."""
 RESUMED = """A person has looked at the print since it was paused, and resumed it. What
 the earlier still shows is fine to go on with, so only something new is a problem."""
 
@@ -141,6 +159,17 @@ def save(jpeg, tag):
     for old in stills[:-40]:  # keep the last 40 good stills; keep every problem still
         old.unlink()
     return path
+
+
+def fetch_gcode():
+    """The current job's file, as ha-bambulab 2.4 keeps it: under
+    /local/media/ha-bambulab/<serial>/prints/, and named in the gcode_file_downloaded
+    sensor. (Its 3.0 release moves that cache.)"""
+    name, serial = state("sensor", "gcode_file_downloaded"), state("sensor", "serial_number")
+    if not name or not serial or name in ("unknown", "unavailable"):
+        raise ValueError("Home Assistant names no downloaded G-code for this print")
+    return ha(f"/local/media/ha-bambulab/{urllib.parse.quote(serial)}/prints/"
+              f"{urllib.parse.quote(Path(name).name)}", raw=True)
 
 
 def skipped_objects(otherwise):
@@ -242,7 +271,7 @@ class FinishStill(threading.Thread):
 
 def load_config(path):
     """Read the settings file into the module's settings."""
-    global HA, PRINTER, HA_TOKEN, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP
+    global HA, PRINTER, HA_TOKEN, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS
     with open(path, "rb") as f:
         cfg = tomllib.load(f)
     ha_cfg, tg = cfg["home_assistant"], cfg["telegram"]
@@ -252,6 +281,7 @@ def load_config(path):
     TELEGRAM_TOKEN = Path(tg["token_file"]).expanduser()
     TELEGRAM_CHAT = Path(tg["chat_id_file"]).expanduser()
     CROP_TOP = int(cfg.get("camera", {}).get("crop_top", 0))
+    CHECKS = cfg.get("checks", {})
 
 
 def image_block(data, media_type="image/jpeg"):
@@ -259,10 +289,10 @@ def image_block(data, media_type="image/jpeg"):
                                           data=base64.b64encode(data).decode()))
 
 
-def judge(jpeg, earlier, preview, part, where, model, claude):
+def judge(jpeg, earlier, preview, part, where, model, claude, found=None):
     """Ask Claude about a still: (status, reason). earlier is the last still judged ok,
-    preview the slicer's preview of the plate, and part a description; any may be
-    None."""
+    preview the slicer's preview of the plate, and part a description; any may be None.
+    found: a live_checks.Problem, to judge its picture in place of the still."""
     content = []
     if preview is not None:
         content += [dict(type="text", text="The slicer's preview of the plate, finished:"),
@@ -270,8 +300,9 @@ def judge(jpeg, earlier, preview, part, where, model, claude):
     if earlier is not None:
         content += [dict(type="text", text="An earlier still, judged ok:"),
                     image_block(crop(earlier))]
-    content += [dict(type="text", text="The still to judge, taken just now:"),
-                image_block(crop(jpeg)),
+    content += [dict(type="text", text=FOUND.format(what=found.what) if found else
+                     "The still to judge, taken just now:"),
+                image_block(found.jpeg if found else crop(jpeg)),
                 dict(type="text", text=(f"What is printing: {part} " if part else "")
                      + f"{where} {TOOLHEAD_HIDES} Reply with the JSON object only.")]
     msg = dict(type="user", message=dict(role="user", content=content))
@@ -386,6 +417,26 @@ def serve(args, claude):
         watch(args, claude)
 
 
+def start_checks(found, record):
+    """The checks on every still, started, or None if they are off or can't run."""
+    if not CHECKS.get("enabled"):
+        return None
+    # Run as a script, this module is __main__; without this, live_checks would import a
+    # second copy of it, with none of the settings.
+    sys.modules.setdefault("print_watch", sys.modules[__name__])
+    try:
+        from live_checks import LiveChecks
+    except ImportError as e:
+        log(f"the checks on every still need requirements.txt: {e}")
+        return None
+    files = (Path(CHECKS.get(k, d)).expanduser() for k, d in (
+        ("camera", CONFIG.parent / "camera.json"),
+        ("toolhead", "~/.local/share/print-watch/toolhead-library.npz")))
+    checks = LiveChecks(*files, found, record)
+    checks.start()
+    return checks
+
+
 def watch(args, claude):
     """Watch the print that is running, until it ends."""
     p = printer()
@@ -398,6 +449,9 @@ def watch(args, claude):
     log(f"print started: {task}")
     final = FinishStill()
     final.start()
+    problems = queue.Queue()
+    checks = start_checks(problems, args.record and Path(args.record).expanduser()
+                          / f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
     note = ""  # what Claude should know besides the layer
     halted, pressed = False, None  # the printer is paused; when this pressed Pause
     earlier, strikes, unclear, errors, flagged = None, 0, 0, 0, False
@@ -410,6 +464,8 @@ def watch(args, claude):
                      f"so it isn't watching {task}.")
         if p["status"] in ("finish", "failed", "idle"):
             final.over.set()
+            if checks:
+                checks.over.set()
             final.join(30)
             if p["status"] == "finish":
                 jpeg = final.jpeg or snapshot()
@@ -437,7 +493,9 @@ def watch(args, claude):
                      f"HMS {p['hms']}). {where(p)}", snapshot())
             log(f"printer error: {p}")
         flagged = p["error"] == "on" or p["hms"] == "on"
-        if p["status"] == "running" and time.time() - last_check >= args.every:
+        rare = checks and checks.working() and not strikes
+        every = args.every if rare else min(args.every, OFTEN)
+        if p["status"] == "running" and time.time() - last_check >= every:
             last_check = time.time()
             jpeg = snapshot()
             # A live camera never gives the same JPEG twice, so an identical one means
@@ -476,7 +534,27 @@ def watch(args, claude):
                     errors += 1
                     if errors == 3:
                         telegram(f"The print watcher can't get a judgment: {reason}")
-        time.sleep(POLL)
+        try:
+            found = problems.get(timeout=POLL)
+        except queue.Empty:
+            continue
+        p = printer()
+        if p["status"] != "running":
+            continue
+        status, reason = judge(None, None, cover(), args.part,
+                               where(p) + skipped_note() + note, args.model, claude, found)
+        save(found.jpeg, f"found-{status}")
+        log(f"layer {p['layer']}/{p['layers']}: {found.what}. Claude: {status}: {reason}")
+        if status == "ok":
+            continue
+        says = dict(problem=f"Claude agrees: {reason}", unclear=f"Claude can't tell: {reason}",
+                    error="Claude couldn't be asked.")[status]
+        telegram(f"Possible failure on {task}: {found.what}. {says} {where(p)}", found.jpeg)
+        if status == "unclear":
+            continue
+        strikes, last_check = strikes + 1, time.time()
+        if args.pause_after and not pressed and (found.failed or strikes >= args.pause_after):
+            pressed = pause_and_tell()
 
 
 def main():
@@ -488,6 +566,9 @@ def main():
     ap.add_argument("--model", default="sonnet", help="Claude model for the checks")
     ap.add_argument("--pause-after", type=int, default=2,
                     help="press Pause after this many problem checks in a row (0: never)")
+    ap.add_argument("--record", metavar="FOLDER",
+                    help="with the checks on every still: keep the stills of each print in "
+                         "a folder of its own in here, for replay.py and overlay.py")
     ap.add_argument("--once", action="store_true", help="one check now, no alerts")
     ap.add_argument("--config", default=str(CONFIG), help="the settings file")
     args = ap.parse_args()

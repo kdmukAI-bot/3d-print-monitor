@@ -11,7 +11,6 @@ cameras/p1s.json beside this script.
 """
 import argparse
 import sys
-import urllib.parse
 from pathlib import Path
 
 from PIL import Image
@@ -23,25 +22,17 @@ import toolpath
 from camera import Camera
 
 HERE = Path(__file__).resolve().parent
-GCODE_CACHE = pw.STATE / "gcode"
 
 
 def fetch_gcode():
-    """The current job's G-code, downloaded once from Home Assistant into the cache.
-
-    ha-bambulab 2.4 keeps the job's file under /local/media/ha-bambulab/<serial>/prints/
-    and names it in the gcode_file_downloaded sensor. (Its 3.0 release moves that cache;
-    pass --gcode then.)"""
-    name = pw.state("sensor", "gcode_file_downloaded")
-    serial = pw.state("sensor", "serial_number")
-    if not name or not serial or name in ("unknown", "unavailable"):
-        sys.exit("Home Assistant names no downloaded G-code for this print; use --gcode")
-    path = GCODE_CACHE / Path(name).name
-    if not path.exists():
-        GCODE_CACHE.mkdir(parents=True, exist_ok=True)
-        url = (f"/local/media/ha-bambulab/{urllib.parse.quote(serial)}/prints/"
-               f"{urllib.parse.quote(Path(name).name)}")
-        path.write_bytes(pw.ha(url, raw=True))
+    """The current job's G-code from Home Assistant, as a file."""
+    try:
+        data = pw.fetch_gcode()
+    except (OSError, ValueError) as e:
+        sys.exit(f"{e}; use --gcode")
+    pw.STATE.mkdir(parents=True, exist_ok=True)
+    path = pw.STATE / "job.gcode"
+    path.write_bytes(data)
     return path
 
 

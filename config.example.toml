@@ -20,3 +20,12 @@ chat_id_file = "~/.config/print-watch/telegram-chat-id"
 # it, in view: on one P1S's 1280 x 720 still, 175 keeps 20 mm above the plane in view.
 # 0 sends the whole still. Needs Pillow.
 crop_top = 0
+
+[checks]
+# Compare every still with the job's G-code, part by part and without AI. Needs the
+# packages in requirements.txt, and your own printer's calibration (docs/calibration.md):
+# the fitted camera and the toolhead library. The watcher asks Claude about what this
+# finds, so its routine checks can be further apart (--every 900).
+enabled = false
+camera = "~/.config/print-watch/camera.json"
+toolhead = "~/.local/share/print-watch/toolhead-library.npz"
