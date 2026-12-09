@@ -1,0 +1,12 @@
+# Local working notes, never published
+.claude/
+CLAUDE.md
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# A local camera fit and renders (the published fit is cameras/p1s.json)
+/camera.json
+/*.png

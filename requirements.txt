@@ -1,0 +1,6 @@
+# For the renderer, the camera fit, and the comparison, and for the watcher's crop_top and
+# the timing of its last still.
+# The watcher alone needs only Python 3.11 or later.
+numpy>=1.26
+Pillow>=10
+scipy>=1.11

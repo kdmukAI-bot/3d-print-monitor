@@ -1,0 +1,22 @@
+# print-watch settings. Copy to ~/.config/print-watch/config.toml and fill in.
+
+[home_assistant]
+url = "http://homeassistant.local:8123"
+# A long-lived access token (your Home Assistant profile, Security tab), in a file only
+# you can read.
+token_file = "~/.config/print-watch/ha-token"
+# The prefix of the printer's entities, as the ha-bambulab integration names them: for
+# sensor.p1s_01p00a000000000_print_status, it is p1s_01p00a000000000.
+printer = "p1s_01p00a000000000"
+
+[telegram]
+# A bot's token (from BotFather) and the chat it should write to, each in its own file.
+token_file = "~/.config/print-watch/telegram-bot-token"
+chat_id_file = "~/.config/print-watch/telegram-chat-id"
+
+[camera]
+# Rows to cut from the top of each still before Claude sees it: the gantry and the
+# toolhead's upper body. Keep the nozzle's plane over the whole plate, and a little above
+# it, in view: on one P1S's 1280 x 720 still, 175 keeps 20 mm above the plane in view.
+# 0 sends the whole still. Needs Pillow.
+crop_top = 0
