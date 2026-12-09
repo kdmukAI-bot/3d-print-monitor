@@ -10,18 +10,18 @@ toolhead masks they rest on are in [p1s-camera.md](p1s-camera.md).
 
 One score for the whole plate barely moves when a thin part falls. Scored alone, a fallen
 5 mm pin went from 100% of its outline to 6% in one frame. Count only the outline that the
-toolhead isn't hiding, and call a failure on the median of several views (eight here), never
-on one frame.
+toolhead isn't hiding, and call a failure on the median of several views (eight here),
+never on one frame.
 
 An edge found under the toolhead's mask proves nothing. Outlines moved to bare plate are
 "found" there too, from the toolhead's own edges.
 
 ### Trap: the status says "running" while the bed is somewhere else
 
-The expected picture assumes the bed is at the layer's height. It isn't after a pause, while
-the nozzle heats again, or after the last layer, while the bed drops. Both gave false
-failures of parts that were standing. Judge only while the stage is "printing", and after a
-pause wait for the next layer to start.
+The expected picture assumes the bed is at the layer's height. It isn't after a pause,
+while the nozzle heats again, or after the last layer, while the bed drops. Both gave
+false failures of parts that were standing. Judge only while the stage is "printing", and
+after a pause wait for the next layer to start.
 
 ### Rule: leave skipped objects out of everything
 
@@ -53,8 +53,8 @@ through the camera model, at every layer.
 
 If the empty scene and its usual change keep learning from a new strand, the limit rises
 past the strand before it has lasted long enough to count. Thin strands and small shifts
-vanish this way while large objects still show. Limit how much one frame can teach, and stop
-learning around anything already flagged.
+vanish this way while large objects still show. Limit how much one frame can teach, and
+stop learning around anything already flagged.
 
 Freezing every suspicious pixel instead is worse: glitter then freezes itself and stays
 flagged.
@@ -68,11 +68,12 @@ flagged.
 
 ## Showing it
 
-- A fixed overlay color always clashes with some filament. Leaving the parts as they are and
-  darkening everything else works for most colors; for dark filament, lighten it instead.
-  The sliced 3MF's `Metadata/slice_info.config` gives each filament's color and weight.
+- A fixed overlay color always clashes with some filament. Leaving the parts as they are
+  and darkening everything else works for most colors; for dark filament, lighten it
+  instead. The sliced 3MF's `Metadata/slice_info.config` gives each filament's color and
+  weight.
 - Outline a problem in white and then red. The white keeps the red visible on red parts.
-- The camera sits above the nozzle's plane, so where the toolhead and a part overlap in the
-  picture, the toolhead is always in front.
-- An outline draws the eye but hides the context. An alert needs the untouched picture too,
-  and one from before.
+- The camera sits above the nozzle's plane, so where the toolhead and a part overlap in
+  the picture, the toolhead is always in front.
+- An outline draws the eye but hides the context. An alert needs the untouched picture
+  too, and one from before.

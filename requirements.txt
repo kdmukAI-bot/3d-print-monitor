@@ -1,5 +1,5 @@
-# For the renderer, the camera fit, and the comparison, and for the watcher's crop_top and
-# the timing of its last still.
+# For everything but the watcher alone: the checks without AI, the renderer, the camera fit,
+# and the comparison. The watcher's crop_top and the timing of its last still use Pillow.
 # The watcher alone needs only Python 3.11 or later.
 numpy>=1.26
 Pillow>=10
