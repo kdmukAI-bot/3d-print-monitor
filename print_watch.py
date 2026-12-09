@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Watch every print on a Bambu Lab P1S through Home Assistant, and send a Telegram
-alert with the camera's still when Claude sees a failure in it or the printer reports
-one.
+"""Watch every print on a Bambu Lab P1S, and send a Telegram alert with the camera's still
+when Claude sees a failure in it or the printer reports one.
 
-Every 30 seconds it reads the printer's state from Home Assistant (the ha-bambulab
-integration). While a print runs, every --every seconds it takes a still from the
+It stays connected to the printer over the local network (printer.py), which reports every
+change of its state. While a print runs, every --every seconds it takes a still from the
 printer's camera and asks Claude (through the Claude Code CLI, on a Claude plan) whether
 the part is still standing and printing cleanly, showing it the slicer's preview of the
-plate (Home Assistant's cover image) as what is being printed. It presses the printer's
-Pause button once --pause-after checks in a row see a problem. Run as a user service
-(print-watch.service), it waits for a print, watches it, and waits for the next. The
-finish message's still is taken after the toolhead parks and before the bed drops.
+plate as what is being printed. It pauses the print once --pause-after checks in a row see
+a problem. Run as a user service (print-watch.service), it waits for a print, watches it,
+and waits for the next, with the printer switched off in between or not. The finish
+message's still is taken after the toolhead parks and before the bed drops.
 
 With [checks] on in the settings, it also compares every still with the job's G-code, part
 by part and without AI (live_checks.py). What that finds goes to Claude at once, with a
@@ -40,31 +39,31 @@ import threading
 import time
 import tomllib
 import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
 
+from printer import Printer
+
 CONFIG = Path.home() / ".config" / "print-watch" / "config.toml"
 STATE = Path.home() / ".cache" / "print-watch"
-POLL = 30  # seconds between reads of the printer's state
+POLL = 5  # seconds between looks at the printer's state
 EARLY_LAYERS = 25  # unclear stills below this layer don't count toward a notice
 BLIND_CHECKS = 2  # checks in a row with no fresh still before a notice
-HA_DOWN_POLLS = 10  # polls in a row with no printer state, in a print, before a notice
+GONE = 300  # seconds without the printer, in a print, before a notice
 END_POLL = 3  # seconds between looks for the end of the last layer
 PAUSE_TAKES = 120  # seconds for the printer to say that it has paused, before a notice
 STEADY = 2.0  # gray levels: if two stills differ less, nothing moved (noise alone: 0.9)
 PARKED_BY = 25  # seconds after the last layer; a steady view later may be the lowered bed
 
 # Settings from the config file (load_config fills these in).
-HA = ""  # Home Assistant's address
-PRINTER = ""  # the printer's entity prefix, e.g. p1s_<serial>
-HA_TOKEN = Path()
+PRINTER = None  # a printer.Printer
 TELEGRAM_TOKEN = Path()
 TELEGRAM_CHAT = Path()
 CROP_TOP = 0  # rows cut from the top of each still before Claude sees it
 CHECKS = {}  # the [checks] table
 OFTEN = 180  # seconds between Claude's checks, at most, while the others aren't working
+reached = None  # whether the printer could be reached at the last look
 
 SYSTEM = """You check stills from the camera inside a Bambu Lab P1S 3D printer, looking
 for a failed print. Reply with one JSON object and nothing else:
@@ -109,46 +108,22 @@ def log(msg):
         f.write(line + "\n")
 
 
-def ha(path, data=None, raw=False):
-    """GET (or POST data to) Home Assistant's REST API."""
-    req = urllib.request.Request(HA + path, method="POST" if data is not None else "GET")
-    req.add_header("Authorization", "Bearer " + HA_TOKEN.read_text().strip())
-    body = None
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
-        body = json.dumps(data).encode()
-    with urllib.request.urlopen(req, body, timeout=20) as r:
-        out = r.read()
-    return out if raw else json.loads(out)
-
-
-def state(kind, name):
-    try:
-        return ha(f"/api/states/{kind}.{PRINTER}_{name}")["state"]
-    except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
-        log(f"can't read {kind}.{name}: {e}")
-        return None
-
-
 def printer():
-    """The printer's state, as a dict of the few entities the watcher uses."""
-    return dict(status=state("sensor", "print_status"),
-                stage=state("sensor", "current_stage"),
-                layer=state("sensor", "current_layer"),
-                layers=state("sensor", "total_layer_count"),
-                task=state("sensor", "task_name"),
-                remaining=state("sensor", "remaining_time"),
-                error=state("binary_sensor", "print_error"),
-                hms=state("binary_sensor", "hms_errors"))
+    """The printer's state (see Printer.state). Logs when it comes and goes."""
+    global reached
+    s = PRINTER.state()
+    if reached != (s["status"] is not None):
+        reached = s["status"] is not None
+        log("connected to the printer" if reached else f"no printer: {PRINTER.why()}")
+    return s
 
 
 def snapshot():
     """A JPEG still from the printer's camera, or None if it can't be had."""
-    try:
-        return ha(f"/api/camera_proxy/camera.{PRINTER}_camera", raw=True)
-    except (urllib.error.URLError, OSError) as e:
-        log(f"no still from the camera: {e}")
-        return None
+    jpeg = PRINTER.still()
+    if jpeg is None:
+        log(f"no still from the camera: {PRINTER.camera.error or 'no answer'}")
+    return jpeg
 
 
 def save(jpeg, tag):
@@ -161,32 +136,12 @@ def save(jpeg, tag):
     return path
 
 
-def fetch_gcode():
-    """The current job's file, as ha-bambulab 2.4 keeps it: under
-    /local/media/ha-bambulab/<serial>/prints/, and named in the gcode_file_downloaded
-    sensor. (Its 3.0 release moves that cache.)"""
-    name, serial = state("sensor", "gcode_file_downloaded"), state("sensor", "serial_number")
-    if not name or not serial or name in ("unknown", "unavailable"):
-        raise ValueError("Home Assistant names no downloaded G-code for this print")
-    return ha(f"/local/media/ha-bambulab/{urllib.parse.quote(serial)}/prints/"
-              f"{urllib.parse.quote(Path(name).name)}", raw=True)
-
-
-def skipped_objects(otherwise):
-    """The label IDs of the objects that the printer is skipping."""
-    try:
-        a = ha(f"/api/states/sensor.{PRINTER}_skipped_objects")["attributes"]
-        return [int(i) for i in a["objects"]]
-    except (OSError, KeyError, TypeError, ValueError):
-        return otherwise
-
-
 def skipped_note():
     """For Claude: the names of the objects that the printer is skipping, or nothing."""
     try:
-        names = ha(f"/api/states/sensor.{PRINTER}_printable_objects")["attributes"]["objects"]
-        names = [names[str(i)] for i in skipped_objects([]) if str(i) in names]
-    except (OSError, KeyError, TypeError, ValueError):
+        names = PRINTER.names()
+        names = [names[i] for i in PRINTER.state()["skipped"] if i in names]
+    except (OSError, EOFError, ValueError):
         return ""
     return (f" Skipped on purpose, so missing or unfinished: {', '.join(names)}."
             if names else "")
@@ -195,8 +150,8 @@ def skipped_note():
 def cover():
     """The slicer's preview of the plate being printed (a PNG), or None."""
     try:
-        return ha(f"/api/image_proxy/image.{PRINTER}_cover_image", raw=True)
-    except (urllib.error.URLError, OSError) as e:
+        return PRINTER.cover()
+    except (OSError, EOFError, ValueError) as e:
         log(f"no preview of the plate: {e}")
         return None
 
@@ -244,15 +199,11 @@ class FinishStill(threading.Thread):
     def wait_for_end(self):
         begun = False  # at first, the layers may still be the last print's
         while not self.over.is_set():
-            try:
-                layer = int(float(state("sensor", "current_layer")))
-                layers = int(float(state("sensor", "total_layer_count")))
-            except (TypeError, ValueError):
-                self.over.wait(POLL)
-                continue
-            begun = begun or layer < layers
-            if begun and layer >= layers and state("sensor", "current_stage") == "idle":
-                return
+            p = PRINTER.state()
+            if p["layer"] is not None and p["layers"]:
+                begun = begun or p["layer"] < p["layers"]
+                if begun and p["layer"] >= p["layers"] and p["stage"] == "idle":
+                    return
             self.over.wait(END_POLL)
 
     def take(self):
@@ -271,13 +222,11 @@ class FinishStill(threading.Thread):
 
 def load_config(path):
     """Read the settings file into the module's settings."""
-    global HA, PRINTER, HA_TOKEN, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS
+    global PRINTER, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS
     with open(path, "rb") as f:
         cfg = tomllib.load(f)
-    ha_cfg, tg = cfg["home_assistant"], cfg["telegram"]
-    HA = ha_cfg["url"].rstrip("/")
-    PRINTER = ha_cfg["printer"]
-    HA_TOKEN = Path(ha_cfg["token_file"]).expanduser()
+    p, tg = cfg["printer"], cfg["telegram"]
+    PRINTER = Printer(p["host"], p["serial"], p["access_code_file"])
     TELEGRAM_TOKEN = Path(tg["token_file"]).expanduser()
     TELEGRAM_CHAT = Path(tg["chat_id_file"]).expanduser()
     CROP_TOP = int(cfg.get("camera", {}).get("crop_top", 0))
@@ -367,31 +316,23 @@ def telegram(text, jpeg=None):
 
 
 def pause():
+    """Pause the print and send a message: the time of the command, or None if it
+    failed."""
     try:
-        ha("/api/services/button/press", dict(entity_id=f"button.{PRINTER}_pause_printing"))
-        return True
-    except (urllib.error.URLError, OSError) as e:
+        PRINTER.pause()
+    except OSError as e:
         log(f"pause failed: {e}")
-        return False
-
-
-def pause_and_tell():
-    """Press Pause and send a message: the time of the press, or None if it failed."""
-    done = pause()
-    telegram("Pressed Pause on the P1S." if done else
-             "Tried to pause the P1S, but it failed.")
-    return time.time() if done else None
+        telegram(f"Tried to pause the P1S, but it failed: {e}")
+        return None
+    telegram("Paused the P1S.")
+    return time.time()
 
 
 def where(p):
-    try:
-        layer, layers = int(float(p["layer"])), int(float(p["layers"]))
-    except (TypeError, ValueError):
+    if p["layer"] is None or not p["layers"]:
         return ""
-    if layers <= 0:
-        return ""
-    return (f"It is on layer {layer} of {layers}, about {100 * layer // layers}% of the "
-            f"way up.")
+    return (f"It is on layer {p['layer']} of {p['layers']}, about "
+            f"{100 * p['layer'] // p['layers']}% of the way up.")
 
 
 def once(args, claude):
@@ -444,6 +385,8 @@ def watch(args, claude):
     jpeg = snapshot()
     pausing = (f"pauses the print after {args.pause_after} failed checks in a row"
                if args.pause_after else "never pauses the print")
+    if args.pause_after and p["signed"]:
+        pausing = "can't pause the print, because the printer's Developer Mode is off"
     telegram(f"Watching {task} on the P1S: a still every {args.every // 60} min, "
              f"judged by Claude {args.model}; {pausing}. {where(p)}", jpeg)
     log(f"print started: {task}")
@@ -453,15 +396,19 @@ def watch(args, claude):
     checks = start_checks(problems, args.record and Path(args.record).expanduser()
                           / f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
     note = ""  # what Claude should know besides the layer
-    halted, pressed = False, None  # the printer is paused; when this pressed Pause
-    earlier, strikes, unclear, errors, flagged = None, 0, 0, 0, False
-    last_check, last_jpeg, blind, no_state = 0.0, None, 0, 0
+    halted, pressed = False, None  # the printer is paused; when this paused it
+    earlier, strikes, unclear, errors, told = None, 0, 0, 0, set()
+    last_check, last_jpeg, blind, gone = 0.0, None, 0, None
     while True:
         p = printer()
-        no_state = no_state + 1 if p["status"] is None else 0
-        if no_state == HA_DOWN_POLLS:
-            telegram(f"The print watcher can't read the P1S's state from Home Assistant, "
-                     f"so it isn't watching {task}.")
+        if p["status"] is not None:
+            gone = None
+        elif gone is None:
+            gone = time.time()
+        elif gone and time.time() - gone > GONE:
+            gone = 0  # told
+            telegram(f"The print watcher can't reach the P1S ({PRINTER.why()}), so it isn't "
+                     f"watching {task}.")
         if p["status"] in ("finish", "failed", "idle"):
             final.over.set()
             if checks:
@@ -485,28 +432,30 @@ def watch(args, claude):
             earlier, note = snapshot(), f" {RESUMED}"
             last_check = time.time()
         elif p["status"] == "running" and pressed and time.time() - pressed > PAUSE_TAKES:
-            telegram(f"Pressed Pause, but the P1S still says that it is printing {task}.")
+            telegram(f"Sent a pause, but the P1S still says that it is printing {task}.")
             log("the pause didn't take")
             pressed = None
-        if (p["error"] == "on" or p["hms"] == "on") and not flagged:
-            telegram(f"The P1S reports an error on {task} (print error {p['error']}, "
-                     f"HMS {p['hms']}). {where(p)}", snapshot())
+        codes = [c for c in (p["error"], *p["health"].split(", ")) if c]
+        if set(codes) - told:
+            telegram(f"The P1S reports an error on {task}: {', '.join(codes)}. {where(p)}",
+                     snapshot())
             log(f"printer error: {p}")
-        flagged = p["error"] == "on" or p["hms"] == "on"
+            told.update(codes)
         rare = checks and checks.working() and not strikes
         every = args.every if rare else min(args.every, OFTEN)
         if p["status"] == "running" and time.time() - last_check >= every:
             last_check = time.time()
             jpeg = snapshot()
-            # A live camera never gives the same JPEG twice, so an identical one means
-            # Home Assistant is serving a frozen frame (it lost the printer's camera).
+            # A live camera never gives the same JPEG twice, so an identical one is
+            # frozen.
             if jpeg is None or jpeg == last_jpeg:
                 blind += 1
                 log(f"layer {p['layer']}/{p['layers']}: no fresh still "
                     f"({'none' if jpeg is None else 'same as the last'})")
                 if blind == BLIND_CHECKS:
                     telegram(f"The print watcher has had no fresh camera still for "
-                             f"{blind} checks, so it can't see {task}. {where(p)}")
+                             f"{blind} checks, so it can't see {task}. The camera serves "
+                             f"one program at a time: is it open in another? {where(p)}")
             else:
                 blind, last_jpeg = 0, jpeg
                 status, reason = judge(jpeg, earlier, cover(), args.part,
@@ -522,10 +471,10 @@ def watch(args, claude):
                                  f"{'s' if strikes > 1 else ''} in a row): {reason} "
                                  f"{where(p)}", jpeg)
                     if args.pause_after and strikes >= args.pause_after and not pressed:
-                        pressed = pause_and_tell()
+                        pressed = pause()
                 elif status == "unclear":
                     # The first few millimeters are too thin to see from the camera.
-                    if int(float(p["layer"] or 0)) >= EARLY_LAYERS:
+                    if (p["layer"] or 0) >= EARLY_LAYERS:
                         unclear += 1
                     if unclear == 3:
                         telegram(f"Three stills in a row of {task} were unclear: "
@@ -554,7 +503,7 @@ def watch(args, claude):
             continue
         strikes, last_check = strikes + 1, time.time()
         if args.pause_after and not pressed and (found.failed or strikes >= args.pause_after):
-            pressed = pause_and_tell()
+            pressed = pause()
 
 
 def main():

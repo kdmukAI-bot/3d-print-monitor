@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The camera's calibration run: a marker print, then stills at known bed heights and,
-separately, at known toolhead positions, taken through Home Assistant.
+separately, at known toolhead positions.
 
     calibrate.py markers -o markers.stl   # the marker model, to slice and print
     calibrate.py heights [--go]           # after the marker print: the bed steps down
@@ -17,14 +17,13 @@ target, and the posts land in the G-code at X and Y 8 to 248, 24 mm apart, the f
 clear of the start G-code's prime line along Y 1 to 1.5. The fit reads the posts'
 positions from the sliced G-code in any case.
 
-Without --go, a phase only prints what it would send. With --go it needs the printer
-idle, turns the chamber light on, and sends one G-code line at a time through
-ha-bambulab's send_command action. A move shows in the camera's frames 2 to 3 s after
-it's sent (one frame a second, and a lag), so after each move the script waits for a
-frame that differs from the previous still, then keeps the second of two fresh frames
-that agree. A move that never shows (the bed out of view, say) is logged as such.
-Stills are named by the commanded position, with a log.jsonl beside them, under
-~/.local/share/print-watch/calibration/.
+Without --go, a phase only prints what it would send. With --go it needs the printer idle
+and in Developer Mode, turns the chamber light on, and sends one G-code line at a time. A
+move shows in the camera's frames 2 to 3 s after it's sent (one frame a second, and a
+lag), so after each move the script waits for a frame that differs from the previous
+still, then keeps the second of two fresh frames that agree. A move that never shows (the
+bed out of view, say) is logged as such. Stills are named by the commanded position, with
+a log.jsonl beside them, under ~/.local/share/print-watch/calibration/.
 
 The heights phase moves only the bed, never closer to the nozzle than --min-z (8 mm by
 default, which clears the posts wherever the toolhead is). The toolhead phase first
@@ -143,28 +142,24 @@ def differ(a, b):
 
 
 class Printer:
-    """Sends G-code through Home Assistant (or, without go, only prints it), refusing
-    any move outside the phase's limits."""
+    """Sends G-code to the printer (or, without go, only prints it), refusing any move
+    outside the phase's limits."""
 
     def __init__(self, go, min_z, allow_xy):
         self.go, self.min_z, self.allow_xy = go, min_z, allow_xy
-        self.device, self.frame_hash, self.sent, self.z = None, None, 0, None
+        self.frame_hash, self.sent, self.z = None, 0, None
         self.xy = None  # the toolhead's last commanded position
         self.ref = None  # the last still kept, in gray
 
     def start(self):
         if not self.go:
             return
-        status = pw.state("sensor", "print_status")
-        if status not in IDLE:
-            sys.exit(f"the printer isn't idle (print status {status}); nothing sent")
-        tpl = "{{ device_id('sensor.%s_print_status') }}" % pw.PRINTER
-        reply = pw.ha("/api/template", dict(template=tpl), raw=True)
-        self.device = reply.decode().strip()
-        if not self.device:
-            sys.exit("can't find the printer's device in Home Assistant")
-        pw.ha("/api/services/light/turn_on",
-              dict(entity_id=f"light.{pw.PRINTER}_chamber_light"))
+        p = pw.printer()
+        if p["status"] not in IDLE:
+            sys.exit(f"the printer isn't idle (print status {p['status']}); nothing sent")
+        if p["signed"]:
+            sys.exit("the printer refuses commands: turn on its Developer Mode")
+        pw.PRINTER.light()
         # The scene as it is, so the first move has to show before a still is kept.
         time.sleep(2)
         self.fresh()
@@ -204,8 +199,7 @@ class Printer:
         if self.sent <= SHOWN:
             print("  " + line)
         if self.go:
-            pw.ha("/api/services/bambu_lab/send_command",
-                  dict(device_id=self.device, command=line))
+            pw.PRINTER.send(line)
 
     def fresh(self, timeout=10, stop=None):
         """The camera's next new frame (None if stop is set first)."""
@@ -213,10 +207,7 @@ class Printer:
         while time.time() - t0 < timeout:
             if stop is not None and stop.is_set():
                 return None
-            try:
-                jpeg = pw.ha(f"/api/camera_proxy/camera.{pw.PRINTER}_camera", raw=True)
-            except OSError:
-                jpeg = None
+            jpeg = pw.PRINTER.still()
             if jpeg:
                 h = hashlib.md5(jpeg).hexdigest()
                 if h != self.frame_hash:

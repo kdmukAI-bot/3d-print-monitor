@@ -27,9 +27,9 @@ the nozzle. The nearest post is about 50 mm from the lens, the farthest about 35
 
 ## What you need
 
-- The printer idle and reachable through Home Assistant with the ha-bambulab integration,
-  with `~/.config/print-watch/config.toml` filled in, as for the watcher (see the
-  README).
+- The printer idle, in Developer Mode, and with `~/.config/print-watch/config.toml` filled
+  in, as for the watcher (see the README). Stop the watcher for the run, since the camera
+  seems to serve one program at a time.
 - White or pale filament: the posts are found by being lighter than the plate.
 - The darkest plate you have, if it's smooth and black. The run here used a speckled,
   textured plate, and most of the work in finding the posts goes into telling post from
@@ -43,12 +43,12 @@ the nozzle. The nearest post is about 50 mm from the lens, the farthest about 35
 
 ## The run
 
-`calibrate.py` sends one G-code line at a time through ha-bambulab's `send_command`
-action while the printer is idle, waits for the camera to show the move, and keeps a
-still. Each phase writes its stills to a new folder under
-`~/.local/share/print-watch/calibration/`, named by phase and time, with a `log.jsonl`
-saying where the bed or toolhead was for each still. Without `--go`, a phase only prints
-what it would send. Every move is checked against the phase's limits before it is sent.
+`calibrate.py` sends the printer one G-code line at a time while it is idle, waits for the
+camera to show the move, and keeps a still. Each phase writes its stills to a new folder
+under `~/.local/share/print-watch/calibration/`, named by phase and time, with a
+`log.jsonl` saying where the bed or toolhead was for each still. Without `--go`, a phase
+only prints what it would send. Every move is checked against the phase's limits before it
+is sent.
 
 1. **The empty plate.** Right after any print, so the toolhead sits where the end G-code
    parks it (as it will in step 3), run `calibrate.py heights --go`. The bed steps from

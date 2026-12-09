@@ -7,12 +7,12 @@ over and sticks to the cone, and 8 seconds later it is flagged. Green: parts whe
 G-code puts them. Red: where the pin should be, and filament where none should be. Yellow:
 the printhead. Drawn by `overlay.py`.*
 
-Failure watching for a Bambu Lab P1S, through Home Assistant:
+Failure watching for a Bambu Lab P1S. It connects to the printer over your own network,
+with the printer's access code:
 
 - **The watcher** (`print_watch.py`) follows every print. It sends a Telegram alert, with
-  a picture, when the printer reports an error or when a print is failing, and can press
-  the printer's Pause button. On its own, it asks Claude to judge a still every few
-  minutes.
+  a picture, when the printer reports an error or when a print is failing, and can pause
+  the print. On its own, it asks Claude to judge a still every few minutes.
 - **The checks without AI** (`checks.py`, optional) compare every still, one every second
   or two, with the job's G-code: is each part still standing, and is there filament where
   none should be? The watcher then asks Claude about what they find, and only now and then
@@ -21,16 +21,21 @@ Failure watching for a Bambu Lab P1S, through Home Assistant:
   its G-code says it should look at any layer, from the camera's viewpoint, and score how
   well a still matches.
 
-It was built and tested on one P1S, with the ha-bambulab integration 2.4.1 and its
-1280 x 720 chamber camera. The X1 series shares the layout (a bed that drops, a toolhead
-that moves only in X and Y) and should need only its own camera fit, but hasn't been
-tried.
+It was built and tested on one P1S, with its 1280 x 720 chamber camera. The X1 series
+shares the layout (a bed that drops, a toolhead that moves only in X and Y), but its
+camera sends video in a way that `printer.py` can't read.
+
+The connection to the printer is new. Its state and files have been read from the P1S, but
+the camera's stills and the Pause command have so far been tested only with a stand-in
+printer (`tests/stand_in.py`) replaying a recorded print.
 
 | File | What it is |
 |---|---|
 | `print_watch.py` | The watcher. Standard library only (Pillow for `crop_top` and for timing the last still), unless the checks are on. |
 | `print-watch.service` | A systemd user unit for the watcher. |
 | `config.example.toml` | The settings file, to copy to `~/.config/print-watch/config.toml`. |
+| `printer.py` | The connection to the printer: its state, the camera's stills, the job's file, and Pause. Standard library only. |
+| `certs/bambu-ca.pem` | Bambu Lab's public certificate authorities, to tell that it is a Bambu printer that answers. |
 | `live_checks.py` | Runs the checks without AI on every still of the print in progress, for the watcher. |
 | `checks.py` | The checks on one still after another, and when a still can't be judged. |
 | `part_check.py` | Is each part still standing? |
@@ -46,19 +51,25 @@ tried.
 | `fit_camera.py` | A quicker fit from stills of a print in progress, less exact away from the part. |
 | `render_layer.py` | Renders the print at a layer from the camera's viewpoint, beside the still. |
 | `compare.py` | Scores a still against the render by its outline edges. |
-| `render_now.py` | The above for the print in progress, from Home Assistant. |
+| `render_now.py` | The above for the print in progress. |
 | `calibrate.py` | The calibration run: a marker model, and stills at known bed heights and toolhead positions. |
 | `toolhead.py` | Places the toolhead in a still and masks what it covers, from the calibration's toolhead stills; the blur test. |
 | `cameras/p1s.json` | One P1S's fitted camera, a starting point for another. |
 | `docs/calibration.md` | Calibrating the camera: the calibration run, the fit, the toolhead library, and the blur test. |
 | `docs/knowledge/` | Notes on the P1S camera's geometry, the traps found fitting it, and finding failures without AI. |
-| `tests/` | Tests of the checks on a made-up print: `.venv/bin/python -m unittest discover tests`. |
+| `tests/` | Tests of the checks on a made-up print, and of the connection with a stand-in printer (which needs the `openssl` command): `.venv/bin/python -m unittest discover tests`. |
 
 ## Setup
 
-- **Home Assistant** with the [ha-bambulab](https://github.com/greghesp/ha-bambulab)
-  integration and the printer added (LAN mode works). Make a long-lived access token
-  (your profile, Security tab) and save it in a file only you can read.
+- **The printer,** on the same network. You need its IP address (best reserved in your
+  router, so that it doesn't change), its serial number, and its access code. The last is
+  on the printer's screen, under the network settings; save it in a file only you can
+  read.
+- **Developer Mode,** for pausing a print and for the calibration run. Recent firmware
+  refuses commands that aren't signed by Bambu's own software unless this is on, and it is
+  offered only in LAN Only Mode, which cuts the printer off from Bambu's cloud and the
+  Bambu Handy app. Without it, the alerts still come, and the message at the start of each
+  print says that it can't pause.
 - **A Telegram bot** (from BotFather) and the chat ID it should write to, each in a file.
 - **The Claude Code CLI** (`claude`), logged in on a Claude plan; the watcher runs
   `claude -p` for each check.
@@ -70,22 +81,25 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 mkdir -p ~/.config/print-watch && cp config.example.toml ~/.config/print-watch/config.toml
 ```
 
-Then fill in `config.toml`: Home Assistant's address, the token's file, the printer's
-entity prefix (from an entity such as `sensor.p1s_<serial>_print_status`), and the
-Telegram files.
+Then fill in `config.toml`: the printer's address and serial number, the access code's
+file, and the Telegram files.
+
+**The P1S's camera seems to serve one program at a time.** If another program keeps it
+open, the watcher gets no stills, and says so. Turn the camera off there. (Home
+Assistant's Bambu Lab integration has a "Camera" switch for this.)
 
 ## The watcher
 
-Every 30 seconds it reads the printer's state from Home Assistant. While a print runs,
-it takes a still every few minutes and asks Claude whether the part is still standing
-and printing cleanly. Each check sends the still, the last still judged ok, the slicer's
-preview of the plate (Home Assistant's cover image for the printer), and the current
-layer.
+It stays connected to the printer, which reports its state as it changes. While a print
+runs, it takes a still every few minutes and asks Claude whether the part is still
+standing and printing cleanly. Each check sends the still, the last still judged ok, the
+slicer's preview of the plate (from the job's file, which it fetches from the printer),
+and the current layer.
 
 It writes to Telegram only when something needs attention: a problem (the first two checks
 in a row, then every fifth), a printer or HMS error, three unclear stills in a row past
-the first layers, two checks with no fresh still (Home Assistant lost the camera and
-serves the same frame), three checks with no answer from Claude, or a Pause that the
+the first layers, two checks with no fresh still, five minutes without a connection to the
+printer during a print, three checks with no answer from Claude, or a Pause that the
 printer didn't follow. It also sends one message, with a still, when it starts watching a
 print and one when the print ends. The last still is taken once the toolhead has parked
 and before the bed drops, while the print is still in view. Routine checks go only to its
@@ -139,15 +153,15 @@ and the 20 mm above it in view anywhere over the printable area.
 - **A still every 3 minutes.** For a tall, thin part printing at about 12 seconds a
   layer, that is about 3 mm of height: if the part falls, little plastic goes into the
   air before the next check.
-- **Through Home Assistant,** not the printer directly: the integration already holds
-  the printer's access code and connection, and gives the camera, the state, and the
-  Pause button over one REST API. The watcher polls it rather than being triggered by
-  it, so Home Assistant never needs to reach the machine running the watcher.
+- **Straight to the printer,** with nothing in between to install: the printer gives its
+  state, the camera's stills, and the job's file over the local network, and takes the
+  Pause command there. The access code goes only to a device whose certificate is signed
+  by Bambu Lab and made out to your printer's serial number.
 
 ## The checks without AI
 
 With `[checks]` on in the settings, the watcher compares every new still with the job's
-G-code, which it fetches from Home Assistant:
+G-code, which it fetches from the printer:
 
 - **Is each part still standing?** Each object on the plate is drawn as it should look at
   the current layer, and scored by the share of its outline that the still shows. Only the
@@ -170,8 +184,8 @@ itself. With `--pause-after 0` nothing is paused.
 the toolhead library, all made with your own printer (see
 [docs/calibration.md](docs/calibration.md)). Set `enabled = true` under `[checks]`, run
 the service with the Python in `.venv`, and make Claude's routine checks rarer, with
-`--every 900`. On a Ryzen 5 5600X the watcher then uses about a third of one core, and 1 GB
-of memory.
+`--every 900`. On a Ryzen 5 5600X the watcher then uses about a third of one core,
+and 1 GB of memory.
 
 **Trying them on a recording.** `--record` keeps a print's stills. These then run the
 checks on them, and draw the view at the top of this page or the alert's picture:
@@ -213,12 +227,9 @@ printed always lies in the nozzle's plane, fixed in the camera's frame, and the 
 printed so far sits just under it. With the camera's position, direction, and lens
 known, the part can be drawn as it should look at any layer and compared with the still.
 
-**The G-code.** ha-bambulab downloads each job's file from the printer when the print
-starts. Version 2.4 keeps it under `/local/media/ha-bambulab/<serial>/prints/`, named in
-the printer's `gcode_file_downloaded` sensor; `render_now.py` fetches it from there.
-(That folder is served without a login in 2.4; the 3.0 release moves the cache, so use
-`--gcode` with a copy from the slicer or the printer.) Any `.gcode` or `.gcode.3mf` from
-Bambu Studio or OrcaSlicer works, arcs included.
+**The G-code.** The printer keeps each job's file, and `render_now.py` fetches it from
+there. Any `.gcode` or `.gcode.3mf` from Bambu Studio or OrcaSlicer works too, arcs
+included.
 
 **The camera.** `cameras/p1s.json` is one P1S's fit, and enough to try the renderer and
 the comparison. Mounts and lenses vary, so fit your own (and refit if the camera is

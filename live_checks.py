@@ -21,7 +21,6 @@ from checks import Checks
 from job import Job
 
 BETWEEN = 0.5  # s to wait for a new still
-SKIPPED_EVERY = 15  # s between looks at which objects the printer is skipping
 JOB_TRIES, JOB_EVERY = 30, 20  # times and s to wait for the job's G-code
 QUIET = 600  # s between two reports of something out of place, not of a failed part
 ALIVE = 120  # s without a judged still before the checks count as not working
@@ -34,21 +33,19 @@ class Problem:
     failed: bool  # a part is down, not only something out of place
 
 
-def fetch_job(layers):
-    """The current job's G-code from Home Assistant, once it has the printer's number of
-    layers: until the download is done, the last job's is there."""
+def fetch_job():
+    """The current job's G-code. At a print's start, the printer may not have all of it
+    yet, or may still report the last job's layers."""
     for _ in range(JOB_TRIES):
         try:
             with tempfile.NamedTemporaryFile(suffix=".gcode") as f:
-                f.write(pw.fetch_gcode())
+                f.write(pw.PRINTER.job())
                 f.flush()
-                text = toolpath.read_text(f.name)
-            if f"; total layer number: {layers}" in text or f"/{layers}\n" in text:
-                return text
-        except (OSError, ValueError) as e:
+                return toolpath.read_text(f.name)
+        except (OSError, EOFError, ValueError) as e:
             pw.log(f"no G-code for the checks yet: {e}")
         time.sleep(JOB_EVERY)
-    raise ValueError("Home Assistant has no G-code with the printer's number of layers")
+    raise ValueError("no G-code for this print")
 
 
 class LiveChecks(threading.Thread):
@@ -58,7 +55,7 @@ class LiveChecks(threading.Thread):
         super().__init__(daemon=True)
         self.camera, self.library, self.found = camera, library, found
         self.record = Path(record) if record else None
-        self.over, self.judged, self.skip, self.asked = threading.Event(), 0.0, [], 0.0
+        self.over, self.judged, self.skip = threading.Event(), 0.0, []
 
     def working(self):
         return self.is_alive() and time.time() - self.judged < ALIVE
@@ -70,8 +67,7 @@ class LiveChecks(threading.Thread):
             pw.log(f"the checks on every still stopped: {e!r}")
 
     def check(self):
-        layers = int(float(pw.state("sensor", "total_layer_count")))
-        job = Job(fetch_job(layers), Camera.load(self.camera))
+        job = Job(fetch_job(), Camera.load(self.camera))
         checks = Checks(job, toolhead.Library.load(self.library))
         drawing, history = overlay.Overlay(job), overlay.History(job)
         pw.log(f"checking every still for: {', '.join(job.checked)}")
@@ -110,20 +106,13 @@ class LiveChecks(threading.Thread):
         over."""
         last = None
         while not self.over.is_set():
-            layer, status, stage = (pw.state("sensor", n) for n in
-                                    ("current_layer", "print_status", "current_stage"))
-            if time.time() - self.asked > SKIPPED_EVERY:
-                self.skip, self.asked = pw.skipped_objects(self.skip), time.time()
-            jpeg = pw.snapshot()
-            try:
-                layer = int(float(layer))
-            except (TypeError, ValueError):
-                layer = None
+            p, jpeg = pw.PRINTER.state(), pw.snapshot()
+            layer, self.skip = p["layer"], p["skipped"]
             if jpeg is None or jpeg == last or layer is None:
                 self.over.wait(BETWEEN if jpeg else 10)
                 continue
             last = jpeg
-            yield time.time(), jpeg, layer, status, stage
+            yield time.time(), jpeg, layer, p["status"], p["stage"]
 
     def keep(self, jpeg, now, layer, status, stage):
         """Add a still to the recording."""

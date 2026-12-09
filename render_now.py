@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the print in progress as it should look now, beside the camera's still, and
-score how well they match: the current layer and still from Home Assistant, the job's
-G-code from the ha-bambulab integration's cache.
+score how well they match. The current layer, the still, and the job's G-code come from
+the printer.
 
     render_now.py -o now.png
     render_now.py --gcode job.gcode.3mf -o now.png    # G-code from elsewhere
@@ -25,10 +25,10 @@ HERE = Path(__file__).resolve().parent
 
 
 def fetch_gcode():
-    """The current job's G-code from Home Assistant, as a file."""
+    """The current job's file from the printer, saved."""
     try:
-        data = pw.fetch_gcode()
-    except (OSError, ValueError) as e:
+        data = pw.PRINTER.job()
+    except (OSError, EOFError, ValueError) as e:
         sys.exit(f"{e}; use --gcode")
     pw.STATE.mkdir(parents=True, exist_ok=True)
     path = pw.STATE / "job.gcode"
@@ -38,7 +38,7 @@ def fetch_gcode():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--gcode", help="the job's G-code, instead of Home Assistant's copy")
+    ap.add_argument("--gcode", help="the job's G-code, instead of the printer's copy")
     ap.add_argument("--camera", help="the camera's model (default: see above)")
     ap.add_argument("--config", default=str(pw.CONFIG), help="the settings file")
     ap.add_argument("--color", choices=("filament", "feature"), default="filament")
@@ -49,11 +49,9 @@ def main():
     cam_path = args.camera or next(p for p in (Path(pw.CONFIG).parent / "camera.json",
                                                HERE / "cameras" / "p1s.json") if p.exists())
     cam = Camera.load(cam_path)
-    layer = pw.state("sensor", "current_layer")
-    still = pw.snapshot()
+    layer, still = pw.printer()["layer"], pw.snapshot()
     if layer is None or still is None:
-        sys.exit("can't read the layer or the still from Home Assistant")
-    layer = int(float(layer))
+        sys.exit("can't get the layer or a still from the printer")
     tp = toolpath.load(args.gcode or fetch_gcode())
     if layer not in tp.layer_z:
         sys.exit(f"the printer reports layer {layer}; the G-code has 1 to {tp.layers}")

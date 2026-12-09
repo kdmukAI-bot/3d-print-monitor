@@ -251,9 +251,14 @@ faces), which is one more reason to compare outlines rather than images.
 
 ## Driving the printer for calibration
 
-ha-bambulab's `send_command` action sends a G-code line to the P1S, and the printer
-carries it out while idle after a print, with no re-homing needed. `calibrate.py` uses
-it to step the bed and the toolhead and take a still after each move.
+The P1S takes single G-code lines over its local MQTT connection (the `gcode_line`
+command), and carries them out while idle after a print, with no re-homing needed. With
+current firmware this needs Developer Mode. `calibrate.py` uses it to step the bed and the
+toolhead and take a still after each move.
+
+The camera's port (6000) seems to serve one program at a time. While another program held
+it, a new connection wasn't refused: it got no answer until it timed out, which looks like
+a network fault. The state and the files can be read by several programs at once.
 
 The printable area is not the toolhead's reach. In the front-left corner the slicer
 excludes from printing (X 0 to 18, Y 0 to 28), the toolhead's front cover hits the

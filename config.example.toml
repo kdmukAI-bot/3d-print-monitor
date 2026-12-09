@@ -1,13 +1,13 @@
 # print-watch settings. Copy to ~/.config/print-watch/config.toml and fill in.
 
-[home_assistant]
-url = "http://homeassistant.local:8123"
-# A long-lived access token (your Home Assistant profile, Security tab), in a file only
-# you can read.
-token_file = "~/.config/print-watch/ha-token"
-# The prefix of the printer's entities, as the ha-bambulab integration names them: for
-# sensor.p1s_01p00a000000000_print_status, it is p1s_01p00a000000000.
-printer = "p1s_01p00a000000000"
+[printer]
+# The printer's address on your network. Reserve it in your router, so it doesn't change.
+host = "192.168.1.50"
+# From the printer's screen, or the label on its back. The printer's certificate has to be
+# made out to it.
+serial = "01P00A000000000"
+# The access code (the printer's screen, network settings), in a file only you can read.
+access_code_file = "~/.config/print-watch/access-code"
 
 [telegram]
 # A bot's token (from BotFather) and the chat it should write to, each in its own file.
