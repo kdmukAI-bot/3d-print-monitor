@@ -96,10 +96,14 @@ projection of the post's center, which sits a little off the silhouette's centro
 ### Trap: the camera's exposure changes with what's in view
 
 The camera adjusts its exposure: with the white posts filling the frame, the rest of the
-scene comes out about 25% darker than the same scene with an empty plate. Comparing a
-still with one of the empty plate at the same bed height needs the empty one scaled to
-match first, from a part of the frame that is the same in both (the gantry and the
-chamber's back wall, above the plate).
+scene comes out about 25% darker than the same scene with an empty plate. As the empty bed
+goes from 8 to 250 mm below the nozzle, the chamber's walls come out 2.5 times as bright.
+Comparing two stills needs one scaled to match the other first, from a part of the frame
+that is the same in both (the chamber's walls above the plate).
+
+The toolhead changes the light on every pixel up there a little, so none stays the same on
+its own. The median ratio over the wall's pixels that the toolhead hides in neither still
+is steady: in four stretches of a print it moved by 0.01 at most.
 
 ### Trap: a post's shaded side is darker than the plate
 

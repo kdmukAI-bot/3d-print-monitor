@@ -53,7 +53,8 @@ is sent.
 1. **The empty plate.** Right after any print, so the toolhead sits where the end G-code
    parks it (as it will in step 3), run `calibrate.py heights --go`. The bed steps from
    8 to 250 mm below the nozzle, 2 mm at a time, with a still at each height (about 10
-   minutes). These stills show the plate as it looks without posts.
+   minutes). These stills show the plate as it looks without posts, for finding the posts
+   and for [the empty plate's library](#the-empty-plates-library).
 2. **The marker print.** `calibrate.py markers -o markers.stl` writes the posts as one
    model. Slice it with no brim and without arranging it (the posts must print where the
    model puts them), and print it (about 1 hour 10 minutes). Leave the posts on the
@@ -205,6 +206,27 @@ barely changes its picture or the pixels it hides.
 On the printer fitted here, three stills retaken at grid points after the blur sweeps
 matched their own grid points (scores 0.997 to 0.999), and in all 43 stills of a 4.4 hour
 print the toolhead was placed within 2.2 mm of the layer it was printing.
+
+## The empty plate's library
+
+The check for filament out of place learns what the empty plate looks like during the
+print, and the toolhead and the gantry's rods shade much of it. Plate that was learned in
+the shade looks like new filament when the light comes back. The stills from step 1 show
+how bright the plate gets at each height, so the check can tell:
+
+```
+.venv/bin/python empty_plate.py ~/.local/share/3d-print-monitor/calibration/heights-<empty> \
+    --type "Textured PEI Plate"
+```
+
+It needs the fitted camera and the toolhead library, takes a few seconds, and writes the
+plate's file to `~/.local/share/3d-print-monitor/plates/`. `--type` is the plate's type as
+the slicer names it in the G-code (the line `; curr_bed_type = ...`), and the checks use
+the file that matches the job. For another type of plate, put it in and repeat step 1. No
+posts and no new camera fit are needed.
+
+The toolhead stays parked during step 1 and shades part of the plate, near the front left.
+There, plate coming out of a shadow can still raise a false alarm.
 
 ## The blur test
 

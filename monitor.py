@@ -375,7 +375,8 @@ def start_checks(found, record):
         return None
     files = (Path(CHECKS.get(k, d)).expanduser() for k, d in (
         ("camera", CONFIG.parent / "camera.json"),
-        ("toolhead", "~/.local/share/3d-print-monitor/toolhead-library.npz")))
+        ("toolhead", "~/.local/share/3d-print-monitor/toolhead-library.npz"),
+        ("plates", "~/.local/share/3d-print-monitor/plates")))
     checks = LiveChecks(*files, found, record)
     checks.start()
     return checks

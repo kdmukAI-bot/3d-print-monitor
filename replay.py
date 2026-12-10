@@ -9,30 +9,47 @@ skipped, separated by spaces (it can be left out).
 """
 import argparse
 import csv
+import math
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from PIL import Image
 
 import checks
+import empty_plate
 import toolhead
 import toolpath
 from camera import Camera
 from job import Job
 
 
-def recording(folder, first="000000", last="999999"):
-    """(row, time, layer, label IDs being skipped) for each still of a recording taken
-    between two times of day."""
+def moment(folder, clock):
+    """When it was a time of day, HHMMSS, during a recording, which may run past midnight,
+    in seconds since 1970. If it never was, the last time before the recording."""
+    times = [float(r["time"]) for r in csv.DictReader(open(Path(folder) / "frames.csv"))]
+    start = datetime.fromtimestamp(times[0])
+    at = datetime.combine(start, datetime.strptime(clock, "%H%M%S").time())
+    if at < start:
+        at += timedelta(days=1)
+    if at.timestamp() > times[-1]:
+        at -= timedelta(days=1)
+    return at.timestamp()
+
+
+def recording(folder, first=0, last=math.inf):
+    """(row, time, layer, label IDs being skipped) for each still of a recording from one
+    time to before another, in seconds since 1970."""
     for r in csv.DictReader(open(Path(folder) / "frames.csv")):
         t = float(r["time"])
-        if r["layer"].isdigit() and first <= time.strftime("%H%M%S", time.localtime(t)) <= last:
+        if r["layer"].isdigit() and first <= t < last:
             yield r, t, int(r["layer"]), [int(i) for i in (r.get("skipped") or "").split()]
 
 
-def looks(job, lib, folder, first="000000", last="999999"):
-    """(row, what the checks made of it, or None) for each still of a recording."""
-    c = checks.Checks(job, lib)
+def looks(job, lib, folder, first=0, last=math.inf, plate=None):
+    """(row, what the checks made of it, or None) for each still of a recording, from one
+    time to before another. plate: as checks.Checks's."""
+    c = checks.Checks(job, lib, plate)
     for r, t, layer, skip in recording(folder, first, last):
         try:
             image = Image.open(Path(folder) / r["file"]).convert("RGB")
@@ -48,19 +65,26 @@ def arguments(doc):
     ap.add_argument("--camera", required=True, help="the fitted camera (camera.json)")
     ap.add_argument("--toolhead", default=str(toolhead.LIBRARY),
                     help="the toolhead library (toolhead.py build)")
+    ap.add_argument("--plates", default=str(empty_plate.FOLDER),
+                    help="the folder of empty plates' libraries (empty_plate.py)")
     return ap
 
 
 def main():
     ap = arguments(__doc__)
-    ap.add_argument("--from", dest="first", default="000000", metavar="HHMMSS")
-    ap.add_argument("--to", dest="last", default="999999", metavar="HHMMSS")
+    ap.add_argument("--from", dest="first", metavar="HHMMSS")
+    ap.add_argument("--to", dest="last", metavar="HHMMSS")
     args = ap.parse_args()
+    first = moment(args.recording, args.first) if args.first else 0
+    last = moment(args.recording, args.last) + 1 if args.last else math.inf
     job = Job(toolpath.read_text(args.gcode), Camera.load(args.camera))
     lib = toolhead.Library.load(args.toolhead)
+    plate = empty_plate.EmptyPlate.of_job(job, args.plates)
     print("parts:", ", ".join(job.checked), flush=True)
+    if plate is None:
+        print("no stills of this job's plate when empty")
     total = judged = marked = 0
-    for r, look in looks(job, lib, args.recording, args.first, args.last):
+    for r, look in looks(job, lib, args.recording, first, last, plate):
         total += 1
         if look is None:
             continue

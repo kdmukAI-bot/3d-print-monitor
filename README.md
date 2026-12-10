@@ -40,6 +40,7 @@ printer (`tests/stand_in.py`) replaying a recorded print.
 | `checks.py` | The checks on one still after another, and when a still can't be judged. |
 | `part_check.py` | Is each part still standing? |
 | `out_of_place.py` | Is there filament where none should be? |
+| `empty_plate.py` | How bright the empty plate can look at each bed height, from the calibration's stills of it. |
 | `replay.py` | Runs the checks on a recorded print. |
 | `overlay.py` | Draws what the checks see: the picture above, and the alert's picture. |
 | `job.py` | A print job part by part: the pixels and the outline each should have at a layer. |
@@ -171,7 +172,9 @@ G-code, which it fetches from the printer:
   last eight scores is under 50%, after it once held 80%.
 - **Is there filament where none should be?** The empty scene is learned from the stills,
   and anything that turns the filament's color and stays, away from where the parts should
-  be, is out of place: strands, debris, a fallen part, or one that moved.
+  be, is out of place: strands, debris, a fallen part, or one that moved. It also has to
+  be brighter than the empty plate gets at that height, so that plate coming out of the
+  toolhead's shadow doesn't count.
 
 **What happens then.** The monitor asks Claude about it at once, with one picture of the
 place before, after, and marked. If Claude sees nothing wrong, it only goes to the log. If
@@ -184,10 +187,11 @@ itself. With `--pause-after 0` nothing is paused.
 
 **Turning them on.** They need the packages in `requirements.txt`, the fitted camera, and
 the toolhead library, all made with your own printer (see
-[docs/calibration.md](docs/calibration.md)). Set `enabled = true` under `[checks]`, run
-the service with the Python in `.venv`, and make Claude's routine checks rarer, with
-`--every 900`. On a Ryzen 5 5600X the monitor then uses about a third of one core,
-and 1 GB of memory.
+[docs/calibration.md](docs/calibration.md)). Make a library of each plate you use as well:
+the checks run without one, but shadows can then raise false alarms. Set `enabled = true`
+under `[checks]`, run the service with the Python in `.venv`, and make Claude's routine
+checks rarer, with `--every 900`. On a Ryzen 5 5600X the monitor then uses about a third
+of one core, and 1 GB of memory.
 
 **Trying them on a recording.** `--record` keeps a print's stills. These then run the
 checks on them, and draw the view at the top of this page or the alert's picture:
@@ -199,20 +203,32 @@ checks on them, and draw the view at the top of this page or the alert's picture
     -o alert.jpg
 ```
 
-**How well they work.** The test is one recorded print: eight parts in white PETG, 500
-layers, 3359 stills judged. A 5 mm pin fell over by itself at layer 82. Replayed through
-the monitor, the checks flagged it 8 seconds after it fell, and with Claude's answer,
-Pause was pressed after 22. In the real print, with only Claude looking every three
-minutes, the first alert took 81 seconds and the pause over four minutes. The other five
-reports were real too: loose filament building up on the cone, then a long strand off the
-cylinder, and that strand falling to a new place later on. There were no false alarms. The
-checks haven't watched a live print yet.
+**How well they work.** They were tested on two recorded prints. The first is eight parts
+in white PETG, 500 layers, 3359 stills judged. A 5 mm pin fell over by itself at layer 82.
+Replayed through the monitor, the checks flagged it 8 seconds after it fell, and with
+Claude's answer, Pause was pressed after 22. In the real print, with only Claude looking
+every three minutes, the first alert took 81 seconds and the pause over four minutes. The
+other five reports were real too: loose filament building up on the cone, then a long
+strand off the cylinder, and that strand falling to a new place later on. There were no
+false alarms.
+
+The second is a figure in gray PLA with tree supports, 602 layers, 15373 stills judged,
+and nothing went wrong in it. The checks watched it live, without the empty plate's
+stills, and raised one alert: plate coming out of the toolhead's shadow. Replayed without
+those stills, the recording gives three false reports; with them, none. The first print's
+six reports stay the same.
 
 ### Limits of the checks
 
-- They were tested on that one print: white PETG on the textured plate. Filament that
+- They were tested on those two prints only, both on the textured plate. Filament that
   isn't brighter than the plate needs a color test, which isn't written, so strands of it
   aren't found. The part check compares edges, not colors.
+- Loose gray filament is often missed early in a print. In a test with strands and clumps
+  painted into the gray print's stills, at places all over the plate, the check found 64 of
+  68 white ones. Of the gray ones it found 34 of 40 from 19 mm of height on, but only 3 of
+  28 below 10 mm.
+- The empty plate's stills have to be of the type of plate in the printer. The checks go by
+  the type that the job was sliced for.
 - A part that shifted is found from about 2 mm near the camera and 3 mm at the far side.
 - The first 10 layers aren't judged, nor is the rest of a layer in which the print was
   paused.

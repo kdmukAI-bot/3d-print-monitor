@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PIL import Image
 
+import empty_plate
 import overlay
 import monitor
 import toolhead
@@ -49,11 +50,12 @@ def fetch_job():
 
 
 class LiveChecks(threading.Thread):
-    def __init__(self, camera, library, found, record=None):
-        """found: the queue.Queue to put each Problem in; record: a folder to keep every
-        still in, as a recording for replay.py."""
+    def __init__(self, camera, library, plates, found, record=None):
+        """plates: the folder of empty plates' libraries; found: the queue.Queue to put
+        each Problem in; record: a folder to keep every still in, as a recording for
+        replay.py."""
         super().__init__(daemon=True)
-        self.camera, self.library, self.found = camera, library, found
+        self.camera, self.library, self.plates, self.found = camera, library, plates, found
         self.record = Path(record) if record else None
         self.over, self.judged, self.skip = threading.Event(), 0.0, []
 
@@ -68,7 +70,10 @@ class LiveChecks(threading.Thread):
 
     def check(self):
         job = Job(fetch_job(), Camera.load(self.camera))
-        checks = Checks(job, toolhead.Library.load(self.library))
+        plate = empty_plate.EmptyPlate.of_job(job, self.plates)
+        if plate is None:
+            monitor.log("no stills of this job's plate when empty: shadows may raise false alarms")
+        checks = Checks(job, toolhead.Library.load(self.library), plate)
         drawing, history = overlay.Overlay(job), overlay.History(job)
         monitor.log(f"checking every still for: {', '.join(job.checked)}")
         waiting, told = [], 0.0  # waiting: problems whose picture needs an open view

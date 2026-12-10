@@ -5,10 +5,11 @@
     overlay.py JOB.gcode.3mf RECORDING --camera camera.json --at HHMMSS --alert -o alert.jpg
 
 The first is a full-screen view: each part outlined in green with its name from the
-G-code, the layer's lines (finished ones in gray), and the printhead in yellow, with the
-camera's own picture and the print as the G-code has it as small windows in the top
-corners. The second is the picture for an alert, three panels of the same area: before the
-problem, after it, and marked. The first two are as the camera saw them.
+G-code, the layer's lines in color by what they are (--progress: those already printed in
+gray), and the printhead in yellow, with the camera's own picture and the print as the
+G-code has it as small windows in the top corners. The second is the picture for an alert,
+three panels of the same area: before the problem, after it, and marked. The first two are
+as the camera saw them.
 
 The parts keep their own color and the rest of the picture is darkened, or lightened for a
 dark filament, so the marks are readable whatever the print's color. Red is for problems
@@ -24,6 +25,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as ndi
 
+import empty_plate
 import moves
 import progress
 import render_layer
@@ -31,13 +33,14 @@ import replay
 import toolhead
 import toolpath
 from camera import Camera
-from job import Job, enlarge
+from job import SUPPORTS, Job, enlarge
 
 S = 2  # the drawing is done at this many times the still's size
 GREEN, RED, YELLOW = (0, 255, 70), (255, 20, 20), (255, 235, 0)
 GHOST = (255, 70, 60)
 DONE, OTHER = (110, 110, 110), (190, 120, 255)  # lines: finished, and of other features
 LINES = {"Outer wall": (255, 0, 200), "Inner wall": (255, 140, 0), "Sparse infill": (0, 170, 255)}
+GLOW = (95, 200, 255)  # a part seen through its supports
 VEILS = dict(dark=((0, 0, 0), 0.68), light=((255, 255, 255), 0.62))
 SCENE = 60.0  # the plate's and the chamber's usual brightness
 LUMA = np.array([0.299, 0.587, 0.114])
@@ -82,10 +85,14 @@ def big(mask):
 
 
 class Overlay:
-    def __init__(self, job):
-        self.job, self.cam = job, enlarge(job.cam, S)
+    def __init__(self, job, progress=False):
+        """progress: draw the current layer's lines in gray once they are printed. That
+        suits several pictures of each layer. With one, the whole layer in color reads
+        better."""
+        self.job, self.cam, self.progress = job, enlarge(job.cam, S), progress
         self.size = self.cam.width, self.cam.height
         self.color = render_layer.filament_color(job.tp)
+        self._inside = None, None
 
     def head(self, line, t):
         """Pixels the toolhead covers at a moment of a progress.Timeline, blur
@@ -95,12 +102,13 @@ class Overlay:
         places = line.xy[np.clip(np.arange(i - n, i + n + 1), 0, len(line.xy) - 1)].round(1)
         return toolhead.silhouette(self.cam, HEAD, np.unique(places, axis=0), self.size)
 
-    def draw(self, look, moment=None, all_lit=True, box=None):
+    def draw(self, look, moment=None, all_lit=True, box=None, xray=False):
         """A still with everything marked, at S times its size. moment:
         progress.Progress's (time, timeline), for the lines and the printhead; all_lit:
         leave every part lit, not only what is out of place; box: the part of the still to
-        return (default: all)."""
-        scene = self.job.scene(look.layer, S)
+        return (default: all); xray: darken the supports too, and draw the parts where
+        supports hide them."""
+        scene = self.job.scene(look.layer, S, bare=xray)
         head = big(look.hidden) if moment is None else self.head(moment[1], moment[0])
         lit = np.zeros(head.shape, bool)
         for name, (cov, _) in scene.items():
@@ -108,18 +116,25 @@ class Overlay:
                 lit |= cov
         # The camera is above the nozzle, so where the two overlap, the toolhead is in
         # front.
-        lit = lit & ~head | big(look.marks)
+        behind = np.zeros(head.shape, bool)
+        if xray and all_lit:
+            glow, _, _, front = self.inside(look.layer)
+            behind = lit & front & ~head & ~big(look.marks)
+        lit = lit & ~head & ~behind | big(look.marks)
         a = np.asarray(look.image.resize(self.size, Image.LANCZOS)).astype(np.float32)
         k = ndi.gaussian_filter(lit.astype(np.float32), 1.5)[..., None]
         color, share = veil_for(self.color)
         a = a * k + (a * (1 - share) + np.array(color, np.float32) * share) * (1 - k)
+        if behind.any():
+            k = 0.8 * ndi.gaussian_filter(behind.astype(np.float32), 1.0)[..., None]
+            a = a * (1 - k) + glow * k
         for name in look.gone:
             if name in scene:
                 self.ghost(a, name, look)
         a[self.outlines(scene, look.gone)] = GREEN
         im = Image.fromarray(a.clip(0, 255).astype(np.uint8))
         if moment is not None:
-            self.lines(ImageDraw.Draw(im), moment, look.skipped)
+            self.lines(ImageDraw.Draw(im), moment, look.skipped, bare=xray)
             a = np.asarray(im).copy()
             a[ndi.binary_dilation(head, iterations=5) & ~head] = YELLOW
             im = Image.fromarray(a)
@@ -146,15 +161,38 @@ class Overlay:
                 edge = edge & ~cov | ndi.binary_dilation(cov, iterations=3) & ~cov
         return edge
 
-    def solid(self, names, layer, color):
-        """A shaded picture of some parts. It is drawn at the still's size: any larger,
-        and the far walls would show through the gaps between the layers."""
+    def solid(self, names, layer, color, shell=None):
+        """A shaded picture of some parts."""
+        return self.shade(names, layer, color, shell or self.job.shell)[0]
+
+    def shade(self, names, layer, color, shell):
+        """(a shaded picture of some parts, the pixels they cover, how high above the
+        plate's side of the nozzle's plane each pixel is). It is drawn at the still's size:
+        any larger, and the far walls would show through the gaps between the layers."""
         ids = [i for i, n in self.job.names.items() if n in names]
-        some = self.job.shell.select(np.isin(self.job.shell.obj, ids))
+        some = shell.select(np.isin(shell.obj, ids) & (shell.layer <= layer))
         pts, normals, _ = render_layer.surface_points(some, layer, first=1)
-        rgb, cov, _ = render_layer.render(self.job.cam, pts, normals, np.array(color, float))
+        rgb, cov, z = render_layer.render(self.job.cam, pts, normals, np.array(color, float))
         near = ndi.distance_transform_edt(~cov, return_distances=False, return_indices=True)
-        return big(ndi.gaussian_filter(rgb[tuple(near)], (0.8, 0.8, 0)))
+        return big(ndi.gaussian_filter(rgb[tuple(near)], (0.8, 0.8, 0))), cov, z
+
+    def inside(self, layer):
+        """What an X-ray view needs: (the parts without their supports, in the glow's
+        color; the supports; the pixels those cover; the pixels where one is in front of a
+        part). The last layer's is kept."""
+        if self._inside[0] != layer:
+            names = list(self.job.parts)
+            glow, cov, z = self.shade(names, layer, GLOW, self.job.bare)
+            held = big(np.zeros((*cov.shape, 3))), np.zeros(cov.shape, bool), z
+            if (self.job.supports.layer <= layer).any():
+                held = self.shade(names, layer, (235, 235, 235), self.job.supports)
+            # The camera looks down on everything printed, so of two things in one pixel,
+            # the nearer is the higher one. A support only just higher touches the part.
+            front = held[1] & (np.nan_to_num(held[2], nan=-1e9) > np.nan_to_num(z, nan=-1e9) + 0.4)
+            front, all_held = (ndi.binary_closing(np.pad(m, 4), iterations=2)[4:-4, 4:-4]
+                               for m in (front, held[1]))
+            self._inside = layer, (glow, held[0], big(all_held), big(front))
+        return self._inside[1]
 
     def ghost(self, a, name, look):
         """Draw a missing part see-through, behind the parts nearer to the camera."""
@@ -179,19 +217,22 @@ class Overlay:
         a[white & ~k] = 255
         return Image.fromarray(a)
 
-    def lines(self, d, moment, skipped, width=3):
-        """Draw the layer's lines, the pending ones over the finished ones."""
+    def lines(self, d, moment, skipped, width=3, bare=False):
+        """Draw the layer's lines, all in their own colors unless self.progress. bare:
+        without the supports'."""
         t, line = moment
         layer = line.at(t)[1]
         m, reached = line.points[layer]
         uv = self.project(m[:, :2])
         names = self.job.path.features
+        leave = [i for i, n in enumerate(names) if bare and n in SUPPORTS]
         todo = []
         for i in range(1, len(m)):
-            if m[i, 5] < 0 or self.job.names.get(int(m[i, 6])) in skipped:
+            if (m[i, 5] < 0 or int(m[i, 5]) in leave
+                    or self.job.names.get(int(m[i, 6])) in skipped):
                 continue
             took = max(reached[i] - reached[i - 1], 1e-6)
-            f = float(np.clip((t - reached[i - 1]) / took, 0, 1))
+            f = float(np.clip((t - reached[i - 1]) / took, 0, 1)) if self.progress else 0.0
             cut = uv[i - 1] + f * (uv[i] - uv[i - 1])
             if f > 0:
                 d.line((*uv[i - 1], *cut), fill=DONE, width=width)
@@ -229,8 +270,9 @@ class Overlay:
                 taken.append(best[1])
                 write(d, (best[1][0] + 6, best[1][1]), text, size, GHOST if bad else "white")
 
-    def expected(self, layer, moment=None, skipped=()):
-        """The plate and the parts that should be on it, drawn from the G-code."""
+    def expected(self, layer, moment=None, skipped=(), xray=False):
+        """The plate and the parts that should be on it, drawn from the G-code. xray: with
+        see-through supports."""
         h = self.job.height(layer)
         v, u = np.mgrid[0:self.job.cam.height, 0:self.job.cam.width]
         rays = self.job.cam.rays(u + 0.5, v + 0.5)
@@ -242,27 +284,31 @@ class Overlay:
         a[on & (np.abs(xy / 32 - np.round(xy / 32)) * 32 < 0.35).any(-1)] = (66, 70, 80)
         a = big(a)
         names = [n for n in self.job.parts if n not in skipped]
-        rgb = self.solid(names, layer, (235, 235, 235))
-        for n, (cov, _) in self.job.scene(layer, S).items():
+        rgb = self.solid(names, layer, (235, 235, 235), self.job.bare if xray else None)
+        for n, (cov, _) in self.job.scene(layer, S, bare=xray).items():
             if n in names:
                 a[cov] = rgb[cov]
+        if xray:
+            _, held, cov, front = self.inside(layer)
+            k = 0.22 * ndi.gaussian_filter((cov & front).astype(np.float32), 1.0)[..., None]
+            a = a * (1 - k) + held * k
         im = Image.fromarray(a.clip(0, 255).astype(np.uint8))
         if moment is not None:
             d = ImageDraw.Draw(im)
-            self.lines(d, moment, skipped, 4)
+            self.lines(d, moment, skipped, 4, xray)
             u, v = self.project(moment[1].at(moment[0])[0][None])[0]
             d.polygon(((u, v), (u - 16, v - 40), (u + 16, v - 40)), fill=YELLOW)
         return im
 
-    def view(self, look, moment=None, all_lit=True):
+    def view(self, look, moment=None, all_lit=True, xray=False):
         """The full-screen view, with the camera's picture and the expected one as
         windows."""
         high = round(WIDE * self.size[1] / self.size[0])
-        page = self.draw(look, moment, all_lit).resize((WIDE, high), Image.LANCZOS)
+        page = self.draw(look, moment, all_lit, xray=xray).resize((WIDE, high), Image.LANCZOS)
         small = WINDOW, round(WINDOW * high / WIDE)
         d = ImageDraw.Draw(page)
         for im, x, text in ((look.image, 0, "Camera"),
-                            (self.expected(look.layer, moment, look.skipped), WIDE - WINDOW,
+                            (self.expected(look.layer, moment, look.skipped, xray), WIDE - WINDOW,
                              "Expected, from the G-code")):
             page.paste(im.resize(small, Image.LANCZOS), (x, 0))
             d.rectangle((x, 0, x + small[0] - 1, small[1] - 1), outline=(90, 96, 110), width=2)
@@ -388,21 +434,24 @@ def main():
                     help="how long before it to start the checks (default 3)")
     ap.add_argument("--alert", action="store_true",
                     help="the alert's picture for the first problem found from --at on")
+    ap.add_argument("--xray", action="store_true",
+                    help="see through the supports, to the parts that they hide")
+    ap.add_argument("--progress", action="store_true",
+                    help="draw the layer's lines that are already printed in gray")
     ap.add_argument("-o", "--out", default="view.jpg")
     args = ap.parse_args()
     job = Job(toolpath.read_text(args.gcode), Camera.load(args.camera))
     lib = toolhead.Library.load(args.toolhead)
-    drawing, history = Overlay(job), History(job)
-    start = int(args.at[:2]) * 3600 + int(args.at[2:4]) * 60 + int(args.at[4:]) - 60 * args.warm
-    first = time.strftime("%H%M%S", time.gmtime(max(0, start)))
+    drawing, history = Overlay(job, args.progress), History(job)
+    at = replay.moment(args.recording, args.at)
     where, found = progress.Progress(lib, job.path), None
-    for r, look in replay.looks(job, lib, args.recording, first):
+    plate = empty_plate.EmptyPlate.of_job(job, args.plates)
+    for r, look in replay.looks(job, lib, args.recording, at - 60 * args.warm, plate=plate):
         if look is None:
             continue
-        now = time.strftime("%H%M%S", time.localtime(look.time))
         if args.alert:
             number = history.add(look)
-            if found is None and now >= args.at and look.problem:
+            if found is None and look.time >= at and look.problem:
                 found = number
             after = None if found is None else history.after(found)
             if after is not None:
@@ -411,8 +460,8 @@ def main():
         else:
             skip = [i for i, n in job.names.items() if n in look.skipped]
             moment = where.add(look.image, look.time, look.layer + 1, skip)
-            if now >= args.at:
-                drawing.view(look, moment).save(args.out, quality=93)
+            if look.time >= at:
+                drawing.view(look, moment, xray=args.xray).save(args.out, quality=93)
                 break
     else:
         sys.exit("the recording has no such still" if not args.alert else "no problem found")

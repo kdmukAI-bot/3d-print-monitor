@@ -40,11 +40,12 @@ class Look:
 
 
 class Checks:
-    def __init__(self, job, lib):
-        """lib: the toolhead.Library."""
+    def __init__(self, job, lib, plate=None):
+        """lib: the toolhead.Library; plate: the empty_plate.EmptyPlate for the job's
+        plate, if there is one."""
         self.job, self.lib = job, lib
         self.path = toolhead.PathMask(lib, job.path)
-        self.parts, self.finder = part_check.Standing(), out_of_place.Finder(job)
+        self.parts, self.finder = part_check.Standing(), out_of_place.Finder(job, plate)
         self.paused, self.held = None, 0  # paused: the layer of a pause, until it is over
         self.known = np.zeros(self.finder.shape, bool)  # where something was reported
 

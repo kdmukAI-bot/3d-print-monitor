@@ -7,6 +7,10 @@ SHARE of the way from the empty scene to the filament's, as measured on the part
 same still, and well past the usual change at that spot. It must hold for KEEP views, in a
 patch of some size. Only the space over the plate and below the nozzle is searched.
 
+What was learned under the toolhead's shadow is too dark once the light is back. With
+stills of the empty plate (empty_plate.py), a pixel also has to be brighter than the plate
+gets at that height.
+
 The empty scene stops learning around a patch, so something that stays isn't absorbed, and
 what was learned about the plate moves down with it. A part that failed or was skipped is
 no longer expected, so one that only shifted shows up whole.
@@ -30,8 +34,9 @@ CORE = 300  # px of parts in the open, at least, to measure the filament's color
 
 
 class Finder:
-    def __init__(self, job):
-        self.job, self.cam = job, job.cam
+    def __init__(self, job, plate=None):
+        """plate: the empty_plate.EmptyPlate for the job's plate, if there is one."""
+        self.job, self.cam, self.plate = job, job.cam, plate
         self.shape = self.cam.height, self.cam.width
         self.empty = self.noise = self.axis = self.down = None
         self.count, self.views = np.zeros((2, *self.shape), np.float32)
@@ -107,8 +112,12 @@ class Finder:
         share = self.toward(off, filament, clear & where)
         # Not the parts' edges, which change at every layer.
         usual = ndi.maximum_filter(np.where(near, 0, self.noise), 7)
+        lift = off.mean(-1)
+        limit = None if self.plate is None else self.plate.limit(a, h, hidden)
+        if limit is not None:
+            lift = np.minimum(lift, a.mean(-1) - limit)
         odd = (clear & where & (share > np.maximum(SHARE, NOISE * usual))
-               & (off.mean(-1) > LIFT) & (self.count >= LEARNED))
+               & (lift > LIFT) & (self.count >= LEARNED))
         self.views[odd] = np.minimum(self.views[odd] + 1, 2 * KEEP)
         fade = clear & ~odd
         self.views[fade] = np.maximum(self.views[fade] - 2, 0)
@@ -125,7 +134,7 @@ class Finder:
         self.noise += (seen - self.noise) * np.where(learn, RATE, 0).astype(np.float32)
         self.count[clear] += 1
         # Grow each patch up to the part it touches, through the margin left out above.
-        into = ~body & ~hidden & (share > SHARE) & (off.mean(-1) > LIFT)
+        into = ~body & ~hidden & (share > SHARE) & (lift > LIFT)
         if out.any():
             out = ndi.binary_dilation(out, iterations=MARGIN + 4, mask=into | out)
         self.marks = out

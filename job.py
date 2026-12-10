@@ -18,6 +18,7 @@ STEP = 0.25  # mm between points along each line
 # drawing a layer several times faster.
 SHELL = ("Outer wall", "Overhang wall", "Top surface", "Bottom surface", "Bridge",
          "Support", "Support interface", "Brim", "Prime tower")
+SUPPORTS = ("Support", "Support interface", "Support transition")
 WHOLE = "the print"  # the one part of a job whose G-code doesn't label its objects
 LOOSE = "unlabeled"  # what is printed outside any object: a skirt, a prime tower
 
@@ -31,6 +32,8 @@ class Job:
         self.names[-1] = LOOSE if self.names else WHOLE
         shell = self.tp.feature_mask(*SHELL)
         self.shell = self.tp.select(part & (shell if shell.any() else True))
+        held = self.shell.feature_mask(*SUPPORTS)
+        self.bare, self.supports = self.shell.select(~held), self.shell.select(held)
         self.parts = {}  # name: the X and Y of its middle
         for i, name in self.names.items():
             m = part & (self.tp.obj == i)
@@ -53,23 +56,23 @@ class Job:
         """The nozzle's height above the plate at a layer, mm."""
         return float(self.tp.layer_z[layer])
 
-    def scene(self, layer, scale=1):
+    def scene(self, layer, scale=1, bare=False):
         """{part: (pixels it covers, its outline's xs, ys, and outward normals)} once a
         layer is done, at scale times the frame's size, leaving out the edges behind
-        nearer parts."""
-        key = layer, scale
+        nearer parts. bare: without the parts' supports."""
+        key = layer, scale, bare
         if key not in self._scenes:
             while len(self._scenes) > 5:
                 del self._scenes[next(iter(self._scenes))]
-            self._scenes[key] = self._draw(layer, scale)
+            self._scenes[key] = self._draw(layer, scale, self.bare if bare else self.shell)
         return self._scenes[key]
 
-    def _draw(self, layer, scale):
+    def _draw(self, layer, scale, shell):
         cam = enlarge(self.cam, scale)
         out, front = {}, np.zeros((cam.height, cam.width), bool)
         for name in sorted(self.parts, key=self.distance):
             label = next(i for i, n in self.names.items() if n == name)
-            one = self.shell.select(self.shell.obj == label)
+            one = shell.select(shell.obj == label)
             if not (one.layer <= layer).any():
                 continue
             pts, normals, _ = render_layer.surface_points(one, layer, STEP / scale, first=1)

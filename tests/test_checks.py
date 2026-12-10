@@ -4,6 +4,7 @@ renderer itself over a speckled plate. Run with
     .venv/bin/python -m unittest discover tests
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import empty_plate  # noqa: E402
 import moves  # noqa: E402
 import out_of_place  # noqa: E402
 import part_check  # noqa: E402
@@ -64,9 +66,10 @@ class ChecksTest(unittest.TestCase):
         a += self.rng.normal(0, 4, self.shape)[..., None]
         return Image.fromarray(a.clip(0, 255).astype(np.uint8))
 
-    def checks(self):
+    def checks(self, plate=None):
         """Checks with no toolhead library, and the toolhead never in the way."""
-        c = Checks(self.job, SimpleNamespace(pos=np.zeros((1, 2)), zone_px=np.zeros((1, 4))))
+        c = Checks(self.job, SimpleNamespace(pos=np.zeros((1, 2)), zone_px=np.zeros((1, 4))),
+                   plate)
         c.toolhead = lambda *a: self.open
         return c
 
@@ -126,6 +129,56 @@ class ChecksTest(unittest.TestCase):
                 where[496:508, 594:746] = True
                 self.assertGreater(found[0].marks[501:503, 605:735].mean(), 0.9)
                 self.assertFalse((found[0].marks & ~where).any())
+
+    def bright_still(self, shaded, strand, exposure=1.0):
+        """A picture of the print on a bright plate, with walls above it that the bed
+        never hides, part of the plate in shadow or not, and a strand there or not."""
+        a = np.full((*self.shape, 3), 150.0)
+        a[:100] = 100
+        a[self.job.body(99)] = 225
+        if shaded:
+            a[460:560, 560:760] *= 0.55
+        if strand:
+            a[500:504, 600:740] = 225
+        a = a * exposure + self.rng.normal(0, 4, self.shape)[..., None]
+        return Image.fromarray(a.clip(0, 255).astype(np.uint8))
+
+    def bright_plate(self):
+        """The bright plate's library, from stills exposed differently at each height."""
+        a = np.full((self.shape[0] // 2, self.shape[1] // 2), 150.0)
+        a[:50] = 100
+        walls = np.zeros(a.shape, bool)
+        walls[5:45] = True
+        px = np.stack([a * k for k in (0.5, 0.8, 1.0)]).astype(np.uint8)
+        return empty_plate.EmptyPlate(self.job.cam, np.array([8.0, 20.0, 60.0]), px, walls)
+
+    def test_plate_out_of_a_shadow_is_told_from_a_strand(self):
+        # (empty plate's stills, a strand, the camera's exposure): reports
+        for known, strand, exposure, reports in ((False, False, 1.0, 1), (True, False, 1.0, 0),
+                                                 (True, False, 0.6, 0), (True, True, 1.0, 1),
+                                                 (True, True, 0.6, 1)):
+            c, found = self.checks(self.bright_plate() if known else None), []
+            for i in range(40):
+                still = self.bright_still(i < 20, strand and i >= 20, exposure)
+                look = c.add(still, i, 100, "running", "printing")
+                found += [look] * look.strange
+            with self.subTest(known=known, strand=strand, exposure=exposure):
+                self.assertEqual(len(found), reports)
+                if strand:
+                    self.assertGreater(found[0].marks[501:503, 605:735].mean(), 0.9)
+
+    def test_a_plate_is_found_by_its_type(self):
+        job = SimpleNamespace(cam=self.job.cam, tp=SimpleNamespace(
+            settings={"curr_bed_type": "Textured PEI Plate"}))
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIsNone(empty_plate.EmptyPlate.of_job(job, folder))
+            made = self.bright_plate()
+            made.save(empty_plate.file_for("Textured PEI Plate", folder))
+            found = empty_plate.EmptyPlate.of_job(job, folder)
+            self.assertTrue((found.px == made.px).all() and (found.walls == made.walls).all())
+            job.tp.settings["curr_bed_type"] = "Cool Plate"
+            self.assertIsNone(empty_plate.EmptyPlate.of_job(job, folder))
+            self.assertIsNone(empty_plate.EmptyPlate.of_job(self.job, folder))
 
     def test_no_judging_around_a_pause(self):
         c, clean = self.checks(), self.still(99)

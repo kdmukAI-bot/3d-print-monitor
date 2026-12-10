@@ -49,7 +49,20 @@ The plate's rim and the purge line shift by 1 to 3 pixels per 0.2 mm layer, most
 start of a print, so they look new. Move what was learned about the plate down with it,
 through the camera model, at every layer.
 
-### Trap: the detector learns the problem
+### Trap: plate coming out of a shadow looks like new filament
+
+The toolhead and the gantry's rods shade much of the plate, and which parts depends on
+where the toolhead works. A patch that stays in the shade for half a minute is learned
+that way. When the light comes back, it turns brighter, grayer, and stays so: at one spot
+on the textured plate, from 85 of 255 to 150 at the same bed height. Gray or white
+filament does the same.
+
+Neither the bed's height nor the toolhead's place alone says how bright the plate should
+be. What works is a limit: filament has to be brighter than the empty plate gets in full
+light at that height, from stills of it at many heights. Shadows only make the plate
+darker than that, so they can't raise an alarm. Where the toolhead shaded the plate in
+those stills too, the limit is too low.
+
 
 If the empty scene and its usual change keep learning from a new strand, the limit rises
 past the strand before it has lasted long enough to count. Thin strands and small shifts

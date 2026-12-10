@@ -29,3 +29,6 @@ crop_top = 0
 enabled = false
 camera = "~/.config/3d-print-monitor/camera.json"
 toolhead = "~/.local/share/3d-print-monitor/toolhead-library.npz"
+# The folder of empty plates' libraries, one per type of plate (empty_plate.py). Without
+# one for the job's plate, the toolhead's shadow can raise false alarms.
+plates = "~/.local/share/3d-print-monitor/plates"
