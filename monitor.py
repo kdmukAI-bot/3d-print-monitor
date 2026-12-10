@@ -365,6 +365,9 @@ def start_checks(found, record):
     # Run as a script, this module is __main__; without this, live_checks would import a
     # second copy of it, with none of the settings.
     sys.modules.setdefault("monitor", sys.modules[__name__])
+    # More threads make numpy's work here no faster, and keep several cores busy. It reads
+    # this when it is first imported, which is below.
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
     try:
         from live_checks import LiveChecks
     except ImportError as e:
