@@ -25,8 +25,8 @@ It was built and tested on one P1S, with its 1280 x 720 chamber camera. The X1 s
 shares the layout (a bed that drops, a toolhead that moves only in X and Y), but its
 camera sends video in a way that `printer.py` can't read.
 
-The connection to the printer is new. Its state and files have been read from the P1S, but
-the camera's stills and the Pause command have so far been tested only with a stand-in
+The direct connection is new. The state, the camera's stills, and the job's file have been
+read from the P1S, but the Pause command has so far been tested only with a stand-in
 printer (`tests/stand_in.py`) replaying a recorded print.
 
 | File | What it is |
@@ -84,9 +84,11 @@ mkdir -p ~/.config/3d-print-monitor && cp config.example.toml ~/.config/3d-print
 Then fill in `config.toml`: the printer's address and serial number, the access code's
 file, and the Telegram files.
 
-**The P1S's camera seems to serve one program at a time.** If another program keeps it
-open, the monitor gets no stills, and says so. Turn the camera off there. (Home
-Assistant's Bambu Lab integration has a "Camera" switch for this.)
+**The P1S's camera serves two programs at once.** The monitor needs one of the two places
+while a print runs, so the slicer's live view can be open beside it. If two other programs
+have the camera, the monitor gets no stills, and says so. One that keeps it open all day,
+as Home Assistant's Bambu Lab integration does, is best turned off there (its "Camera"
+switch).
 
 ## The monitor
 

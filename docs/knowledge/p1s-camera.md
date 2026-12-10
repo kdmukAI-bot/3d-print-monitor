@@ -256,9 +256,10 @@ command), and carries them out while idle after a print, with no re-homing neede
 current firmware this needs Developer Mode. `calibrate.py` uses it to step the bed and the
 toolhead and take a still after each move.
 
-The camera's port (6000) seems to serve one program at a time. While another program held
-it, a new connection wasn't refused: it got no answer until it timed out, which looks like
-a network fault. The state and the files can be read by several programs at once.
+The camera's port (6000) serves two connections at once, each with a still about every
+1.3 s. A third isn't refused: it gets no answer until it times out, which looks like a
+network fault. A slicer's live view counts as one, and so does Home Assistant's Bambu Lab
+integration, which keeps its connection open all day.
 
 The printable area is not the toolhead's reach. In the front-left corner the slicer
 excludes from printing (X 0 to 18, Y 0 to 28), the toolhead's front cover hits the

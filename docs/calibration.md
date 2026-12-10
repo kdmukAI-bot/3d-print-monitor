@@ -28,8 +28,8 @@ the nozzle. The nearest post is about 50 mm from the lens, the farthest about 35
 ## What you need
 
 - The printer idle, in Developer Mode, and with `~/.config/3d-print-monitor/config.toml`
-  filled in, as for the monitor (see the README). Stop the monitor for the run, since the
-  camera seems to serve one program at a time.
+  filled in, as for the monitor (see the README). The monitor can keep running: it opens
+  the camera only during a print.
 - White or pale filament: the posts are found by being lighter than the plate.
 - The darkest plate you have, if it's smooth and black. The run here used a speckled,
   textured plate, and most of the work in finding the posts goes into telling post from

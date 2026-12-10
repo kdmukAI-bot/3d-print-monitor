@@ -455,7 +455,7 @@ def watch(args, claude):
                 if blind == BLIND_CHECKS:
                     telegram(f"The print monitor has had no fresh camera still for "
                              f"{blind} checks, so it can't see {task}. The camera serves "
-                             f"one program at a time: is it open in another? {where(p)}")
+                             f"two programs at once: is it open in two others? {where(p)}")
             else:
                 blind, last_jpeg = 0, jpeg
                 status, reason = judge(jpeg, earlier, cover(), args.part,

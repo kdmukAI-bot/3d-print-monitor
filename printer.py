@@ -8,7 +8,7 @@ code:
   what changes, and takes commands. With Developer Mode off, its firmware refuses commands
   that aren't signed by Bambu's own software, so pausing needs Developer Mode.
 - The camera on port 6000 (the P1 and A1 series): a JPEG every second or two. A P1S serves
-  one program at a time, and doesn't answer another until the first lets go.
+  two connections at once, and doesn't answer a third until one of them ends.
 - FTP on port 990, where the job's file is.
 
 The printer's certificate must be signed by Bambu Lab and made out to the serial number in
