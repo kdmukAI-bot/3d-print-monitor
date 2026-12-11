@@ -78,6 +78,8 @@ flagged.
 - Filament in front of a part of the same color can't be told from it, so a fallen part is
   outlined only where it leaves the other part's silhouette.
 - Filament no brighter than the plate needs a color test in place of the brightness one.
+  A darkness test can't stand in for it: shadows darken the plate just as dark filament
+  does, and the empty plate's stills say how bright it gets, not how dark.
 
 ## Showing it
 
@@ -86,6 +88,10 @@ flagged.
   instead. The sliced 3MF's `Metadata/slice_info.config` gives each filament's color and
   weight.
 - Outline a problem in white and then red. The white keeps the red visible on red parts.
+- The printhead drawn from the G-code's timing can trail the real one. On the gray figure
+  print, it was 10 pixels or more from the toolhead library's best match in about a third
+  of the stills. For a time-lapse of one still per layer, pick a still of each layer
+  where the two agree.
 - The camera sits above the nozzle's plane, so where the toolhead and a part overlap in
   the picture, the toolhead is always in front.
 - An outline draws the eye but hides the context. An alert needs the untouched picture
