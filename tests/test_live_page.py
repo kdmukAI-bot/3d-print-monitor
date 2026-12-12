@@ -146,6 +146,8 @@ class PageTest(unittest.TestCase):
         url = f"http://127.0.0.1:{self.page.server.server_address[1]}"
         self.assertIn(b"<html", urllib.request.urlopen(url + "/").read())
         self.assertFalse(self.page.watching)
+        urllib.request.urlopen(url + "/status?watch=0").read()  # the status alone
+        self.assertFalse(self.page.watching)
         status = json.loads(urllib.request.urlopen(url + "/status").read())
         self.assertTrue(self.page.watching)
         self.assertEqual(status["printer"]["layer"], 6)

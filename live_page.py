@@ -5,9 +5,11 @@ details, all updating by themselves.
 
 The synthetic view and the composite are drawn only while the page is open somewhere: the
 page asks for the monitor's status about once a second, and with no request for a few
-seconds, nothing is drawn. A browser stops asking while the page's tab is hidden. Two
-pictures are drawn whether or not anyone watches: the synthetic view as a print starts, so
-there is always one to show, and both views of the last still as it ends.
+seconds, nothing is drawn. A browser stops asking while the page's tab is hidden. A
+request for the status with ?watch=0 doesn't count: it is for other pages that follow the
+print, such as a dashboard card, without starting the drawing. Two pictures are drawn
+whether or not anyone watches: the synthetic view as a print starts, so there is always
+one to show, and both views of the last still as it ends.
 
 The drawing is done by composite.py, in a process of its own that lives as long as the
 print. It needs the checks (live_checks.py), which hand this every still with what they
@@ -27,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -350,13 +353,15 @@ class Page:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                path = self.path.split("?")[0]
+                url = urllib.parse.urlsplit(self.path)
+                path = url.path
                 if path == "/":
                     self.reply(PAGE.read_bytes(), "text/html; charset=utf-8")
                 elif path == "/status":
-                    page.seen = time.monotonic()
-                    with page.wake:
-                        page.wake.notify_all()
+                    if urllib.parse.parse_qs(url.query).get("watch") != ["0"]:
+                        page.seen = time.monotonic()
+                        with page.wake:
+                            page.wake.notify_all()
                     self.reply(json.dumps(page.status()).encode(), "application/json")
                 elif path in ("/camera.jpg", "/synthetic.jpg", "/composite.jpg"):
                     pic = getattr(page, path[1:-4])

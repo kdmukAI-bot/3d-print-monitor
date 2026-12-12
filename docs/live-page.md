@@ -67,6 +67,11 @@ composite and the expected view only while those requests come. A browser stops 
 while the page's tab is hidden, so a forgotten tab in the background costs nothing. Any
 number of browsers can have the page open; the pictures are drawn once for all of them.
 
+Another page can follow the print without starting the drawing: `/status?watch=0` gives
+the same status but doesn't count as watching. The pictures themselves are at
+`/camera.jpg`, `/composite.jpg`, and `/synthetic.jpg`, and asking for them doesn't count
+either.
+
 Two pictures are drawn even with no one watching: the expected view as a print starts,
 so there is always one to show, and the last still's pictures as it ends.
 

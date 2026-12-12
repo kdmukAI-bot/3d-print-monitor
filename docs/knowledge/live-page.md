@@ -15,6 +15,10 @@ A browser keeps running timers in a hidden tab, only more slowly, so a forgotten
 count as watching. The page stops asking on the Page Visibility API's `visibilitychange`
 event, and starts again the moment the tab shows.
 
+Anything else that follows the print, such as a dashboard card, must not count as a
+viewer when it only wants the printer's state: it asks with `/status?watch=0`, and plain
+`/status` only while it shows the drawn pictures to someone.
+
 ## A still's work and a layer's work
 
 The pictures split into what changes with each still and what changes only with the
