@@ -328,8 +328,8 @@ class Printer:
         """What the printer says it is doing, with None for what isn't known: status (such
         as "running", "pause", or "finish"), stage ("printing", "idle", or another stage's
         number), layer, layers, task, skipped (the label IDs of the objects being
-        skipped), error and health (codes, or ""), and signed (whether it refuses our
-        commands)."""
+        skipped), error and health (codes, or ""), signed (whether it refuses our
+        commands), and percent and remaining (minutes), the printer's own estimates."""
         link = self.connected()
         s = {}
         if link:
@@ -352,7 +352,8 @@ class Printer:
             skipped=[int(i) for i in s.get("s_obj") or []],
             error=f"{code[:4]}-{code[4:]}" if s.get("print_error") and lasted else "",
             health=", ".join("-".join(re.findall("....", h)) for h in health),
-            signed=bool(int(fun, 16) & SIGNED[0] if fun else (s.get("flag3") or 0) & SIGNED[1]))
+            signed=bool(int(fun, 16) & SIGNED[0] if fun else (s.get("flag3") or 0) & SIGNED[1]),
+            percent=s.get("mc_percent"), remaining=s.get("mc_remaining_time"))
 
     def still(self):
         """The camera's latest still (a JPEG), or None if there is no fresh one."""

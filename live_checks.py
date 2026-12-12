@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 import empty_plate
@@ -29,7 +30,7 @@ ALIVE = 120  # s without a judged still before the checks count as not working
 
 @dataclass
 class Problem:
-    what: str  # in words, for the alert and for Claude
+    what: str  # in words, for the alert and for the AI review
     jpeg: bytes  # the alert's picture
     failed: bool  # a part is down, not only something out of place
 
@@ -49,6 +50,16 @@ def fetch_job():
     raise ValueError("no G-code for this print")
 
 
+def for_page(look):
+    """What the live page needs of a checks.Look (composite.look_of), or None."""
+    if look is None:
+        return None
+    marked = bool(look.marks.any())
+    return dict(scores=dict(look.scores), gone=sorted(look.gone), skipped=sorted(look.skipped),
+                failed=sorted(look.failed), marks=np.packbits(look.marks) if marked else None,
+                marked=marked, time=look.time)
+
+
 class LiveChecks(threading.Thread):
     def __init__(self, camera, library, plates, found, record=None):
         """plates: the folder of empty plates' libraries; found: the queue.Queue to put
@@ -65,11 +76,19 @@ class LiveChecks(threading.Thread):
     def run(self):
         try:
             self.check()
-        except Exception as e:  # the monitor then goes back to asking Claude more often
+        except Exception as e:  # the monitor then runs the AI review more often
             monitor.log(f"the checks on every still stopped: {e!r}")
+        finally:
+            if monitor.PAGE:
+                monitor.PAGE.end()
 
     def check(self):
-        job = Job(fetch_job(), Camera.load(self.camera))
+        text = fetch_job()
+        job = Job(text, Camera.load(self.camera))
+        page = monitor.PAGE
+        if page:
+            p = monitor.PRINTER.state()
+            page.begin(text, p["task"], job.checked, job.names, self.camera, self.library, p["layer"])
         plate = empty_plate.EmptyPlate.of_job(job, self.plates)
         if plate is None:
             monitor.log("no stills of this job's plate when empty: shadows may raise false alarms")
@@ -81,7 +100,11 @@ class LiveChecks(threading.Thread):
             image = Image.open(io.BytesIO(jpeg)).convert("RGB")
             if self.record:
                 self.keep(jpeg, now, layer, status, stage)
+            if page:  # before the checks, which take a while
+                page.still(now, jpeg, layer, status, stage, self.skip)
             look = checks.add(image, now, layer, status, stage, self.skip)
+            if page:
+                page.judged(now, for_page(look))
             if status == "pause":
                 waiting, told = [], 0.0
             if look is None:

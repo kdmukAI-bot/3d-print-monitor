@@ -10,3 +10,6 @@ __pycache__/
 # A local camera fit and renders (the published fit is cameras/p1s.json)
 /camera.json
 /*.png
+
+# The C renderer, built on first use (render_fast.py)
+/build/

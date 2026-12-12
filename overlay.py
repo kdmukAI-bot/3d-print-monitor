@@ -205,13 +205,18 @@ class Overlay:
         a[seen] = a[seen] * 0.5 + self.solid([name], look.layer, GHOST)[seen] * 0.57
         a[rim & seen] = GHOST
 
+    def marked(self, marks):
+        """What is out of place, at the drawing's size, and it with the white ring that
+        mark draws around it."""
+        k = ndi.zoom(marks.astype(np.float32), S, order=1)
+        k = ndi.gaussian_filter(k, 0.5 * S) > 0.43
+        return k, ndi.binary_dilation(k, iterations=S)
+
     def mark(self, im, marks):
         """Outline what is out of place in white and then red, leaving its own color."""
         if not marks.any():
             return im
-        k = ndi.zoom(marks.astype(np.float32), S, order=1)
-        k = ndi.gaussian_filter(k, 0.5 * S) > 0.43
-        white = ndi.binary_dilation(k, iterations=S)
+        k, white = self.marked(marks)
         a = np.asarray(im).copy()
         a[ndi.binary_dilation(white, iterations=2 * S) & ~white] = RED
         a[white & ~k] = 255

@@ -28,8 +28,8 @@ the nozzle. The nearest post is about 50 mm from the lens, the farthest about 35
 ## What you need
 
 - The printer idle, in Developer Mode, and with `~/.config/3d-print-monitor/config.toml`
-  filled in, as for the monitor (see the README). The monitor can keep running: it opens
-  the camera only during a print.
+  filled in, as for the monitor (see the README's setup). The monitor can keep running:
+  it opens the camera only during a print.
 - White or pale filament: the posts are found by being lighter than the plate.
 - The darkest plate you have, if it's smooth and black. The run here used a speckled,
   textured plate, and most of the work in finding the posts goes into telling post from
@@ -284,3 +284,14 @@ outline of the match's own mask.*
 
 The traps met measuring this camera, and the geometry behind the rules the comparison
 relies on, are in [knowledge/p1s-camera.md](knowledge/p1s-camera.md).
+
+## Files
+
+| File | What it is |
+|---|---|
+| `calibrate.py` | The calibration run: a marker model, and stills at known bed heights and toolhead positions. |
+| `fit_markers.py` | Fits the camera's model from the calibration run's marker stills. |
+| `fit_camera.py` | A quicker fit from stills of a print in progress, less exact away from the part. |
+| `toolhead.py` | Places the toolhead in a still and masks what it covers, from the calibration's toolhead stills; the blur test. |
+| `empty_plate.py` | The empty plate's library, from the calibration's stills of it (used by [the checks](checks.md)). |
+| `cameras/p1s.json` | One P1S's fitted camera, a starting point for another. |

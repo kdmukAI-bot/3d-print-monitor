@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D print monitor</title>
+<style>
+  :root { color-scheme: dark; --bg: #111318; --panel: #181b22; --line: #2a2f3a; --text: #e8eaee;
+          --dim: #9aa1ad; --bad: #ff5a4e; --frame: #0b0c0f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 14px 18px 10px; border-bottom: 1px solid var(--line); }
+  h1 { margin: 0; font-size: 20px; font-weight: 650; overflow-wrap: anywhere; }
+  .line { margin-top: 4px; color: var(--dim); }
+  .line b { color: var(--text); font-weight: 600; }
+  #lost { display: none; margin: 10px 18px 0; padding: 8px 12px; border-radius: 6px;
+          background: #3a1715; color: #ffd2cd; }
+  main { display: flex; flex-direction: column; gap: 14px; padding: 14px 18px 24px; }
+  @media (max-width: 640px) { main { padding: 10px; } }
+
+  /* The three views share one frame, as a carousel, no taller than the window leaves room
+     for under the header. */
+  #views { width: 100%; max-width: max(320px, calc((100vh - 230px) * 16 / 9)); margin: 0 auto; }
+  .carousel { position: relative; aspect-ratio: 16 / 9; background: var(--frame);
+              border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+              touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
+  .carousel.dragging { cursor: grabbing; }
+  .slide { position: absolute; inset: 0; margin: 0; }
+  .slide img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+               pointer-events: none; -webkit-user-drag: none; }
+  .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+           padding: 16px; text-align: center; color: var(--dim); }
+  .spin { position: absolute; top: 50%; left: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
+          border-radius: 50%; background: rgba(0, 0, 0, 0.45); display: none; }
+  .spin::after { content: ""; position: absolute; inset: 12px; border-radius: 50%;
+                 border: 4px solid rgba(255, 255, 255, 0.25); border-top-color: #fff;
+                 animation: turn 0.9s linear infinite; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  .over { position: absolute; z-index: 2; width: 44px; height: 44px; padding: 0; border: 0;
+          border-radius: 50%; background: rgba(0, 0, 0, 0.5); color: #fff; cursor: pointer;
+          display: flex; align-items: center; justify-content: center; opacity: 0.8; }
+  .over:focus-visible { outline: 2px solid #fff; opacity: 1; }
+  .prev { left: 10px; top: 50%; margin-top: -22px; }
+  .next { right: 10px; top: 50%; margin-top: -22px; }
+  #full { right: 10px; bottom: 10px; border-radius: 8px; }
+  /* With a mouse, the buttons show only while it is over the views. A touch screen swipes
+     instead of the arrows. */
+  @media (hover: hover) {
+    .over { opacity: 0; transition: opacity 0.2s; }
+    .carousel:hover .over { opacity: 0.8; }
+  }
+  @media (hover: none) {
+    .prev, .next { display: none; }
+    #full { width: 36px; height: 36px; opacity: 0.7; }
+  }
+  .bar { display: flex; justify-content: space-between; align-items: center; gap: 4px 10px;
+         flex-wrap: wrap; margin-top: 6px; }
+  .tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+  .tabs button { font: inherit; font-size: 13px; color: var(--dim); background: none;
+                 border: 1px solid transparent; border-radius: 6px; padding: 5px 10px;
+                 min-height: 32px; cursor: pointer; }
+  .tabs button[aria-current="true"] { color: var(--text); font-weight: 600;
+                                      background: var(--panel); border-color: var(--line); }
+  #age { color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+  /* Full screen: the view alone. Where the browser can't put the views full screen
+     (iPhones), they fill the window instead. */
+  .carousel:fullscreen { aspect-ratio: auto; border: 0; border-radius: 0; }
+  .carousel:-webkit-full-screen { width: 100%; height: 100%; aspect-ratio: auto; border: 0; }
+  body.full { overflow: hidden; }
+  body.full .carousel { position: fixed; inset: 0; z-index: 10; aspect-ratio: auto; border: 0;
+                        border-radius: 0; }
+
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+            padding: 10px 12px; }
+  h2 { margin: 0 0 6px; font-size: 13px; font-weight: 650; color: var(--dim); text-transform: uppercase;
+       letter-spacing: 0.04em; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 3px 0; overflow-wrap: anywhere; }
+  .bad, .line b.bad { color: var(--bad); }
+  #events { max-width: 100ch; }  /* readable lines across the page's width */
+  .when { color: var(--dim); font-variant-numeric: tabular-nums; margin-right: 6px; }
+  #notice { display: none; color: var(--dim); }
+  @media (prefers-reduced-motion: reduce) { .slide { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="task">3D print monitor</h1>
+  <div class="line" id="state">Connecting to the monitor</div>
+  <div class="line" id="timing"></div>
+  <div class="line" id="problems"></div>
+</header>
+<div id="lost">Lost the connection to the monitor. Trying again.</div>
+<main>
+  <div id="views">
+    <div class="carousel" aria-roledescription="carousel" aria-label="Views of the print">
+      <figure class="slide" id="composite" aria-label="Composite">
+        <div class="empty"></div><div class="spin"></div>
+      </figure>
+      <figure class="slide" id="camera" aria-label="Camera">
+        <div class="empty"></div><div class="spin"></div>
+      </figure>
+      <figure class="slide" id="synthetic" aria-label="Expected, from the G-code">
+        <div class="empty"></div><div class="spin"></div>
+      </figure>
+      <button class="over prev" type="button" aria-label="Previous view">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <button class="over next" type="button" aria-label="Next view">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <button class="over" id="full" type="button" aria-label="Full screen">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path id="corners" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      </button>
+    </div>
+    <div class="bar">
+      <div class="tabs">
+        <button type="button" data-kind="composite">Composite</button>
+        <button type="button" data-kind="camera">Camera</button>
+        <button type="button" data-kind="synthetic">Expected</button>
+      </div>
+      <span id="age"></span>
+    </div>
+  </div>
+  <section id="notice"></section>
+  <section><h2>Latest</h2><ul id="events"></ul></section>
+</main>
+<script>
+"use strict";
+const KINDS = ["composite", "camera", "synthetic"];
+const STATES = { running: "Printing", pause: "Paused", finish: "Finished", failed: "Failed", idle: "Idle" };
+const GRACE = 2000;  // ms an image must be out of date before its spinner shows
+const KEPT = "live-page-view";  // the browser's memory of the view last shown
+let status = null, polledAt = 0, timer = null, failing = 0;
+const shown = {}, loading = {}, meta = {}, lateSince = {};
+const $ = (s, root = document) => root.querySelector(s);
+
+function clock(t) {
+  return new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function span(minutes) {
+  const h = Math.floor(minutes / 60), m = Math.round(minutes % 60);
+  return h ? `${h} h ${m} min` : `${m} min`;
+}
+
+function ago(seconds) {
+  if (seconds < 90) return `${Math.max(0, Math.round(seconds))} s ago`;
+  if (seconds < 5400) return `${Math.round(seconds / 60)} min ago`;
+  return `${Math.round(seconds / 3600)} h ago`;
+}
+
+function text(el, value) {
+  if (el.textContent !== value) el.textContent = value;
+}
+
+function list(el, items) {
+  el.replaceChildren(...items.map(([cls, when, words]) => {
+    const li = document.createElement("li");
+    if (cls) li.className = cls;
+    if (when) {
+      const t = document.createElement("span");
+      t.className = "when";
+      t.textContent = when;
+      li.append(t);
+    }
+    li.append(words);
+    return li;
+  }));
+}
+
+// The carousel: one view at a time, the others beside it, cycling in either direction.
+
+const carousel = $(".carousel");
+let current = 0, dragFrom = null, dx = 0;
+try {
+  current = Math.max(0, KINDS.indexOf(localStorage.getItem(KEPT)));
+} catch (e) { /* no storage: start with the composite */ }
+
+function place(animate) {
+  KINDS.forEach((kind, k) => {
+    const fig = document.getElementById(kind);
+    const off = ((k - current + 1) % 3 + 3) % 3 - 1;  // -1, 0, or 1: left, shown, right
+    const before = fig.dataset.off === undefined ? off : Number(fig.dataset.off);
+    // The one that wraps from one side to the other moves out of sight, at once.
+    fig.style.transition = animate && Math.abs(off - before) < 2 ? "transform 0.28s ease" : "none";
+    fig.style.transform = `translateX(calc(${off * 100}% + ${dx}px))`;
+    fig.dataset.off = off;
+    fig.setAttribute("aria-hidden", off !== 0);
+  });
+  for (const b of document.querySelectorAll(".tabs button")) {
+    b.setAttribute("aria-current", b.dataset.kind === KINDS[current]);
+  }
+  tick();
+}
+
+function go(step) {
+  current = (current + step + 3) % 3;
+  try { localStorage.setItem(KEPT, KINDS[current]); } catch (e) { /* not kept, then */ }
+  place(true);
+}
+
+carousel.addEventListener("pointerdown", e => {
+  if (e.target.closest("button") || e.button > 0) return;
+  dragFrom = e.clientX;
+  dx = 0;
+  carousel.setPointerCapture(e.pointerId);
+  carousel.classList.add("dragging");
+});
+carousel.addEventListener("pointermove", e => {
+  if (dragFrom === null) return;
+  dx = e.clientX - dragFrom;
+  place(false);
+});
+function release() {
+  if (dragFrom === null) return;
+  const moved = dx;
+  dragFrom = null;
+  dx = 0;
+  carousel.classList.remove("dragging");
+  if (Math.abs(moved) > Math.min(80, carousel.clientWidth * 0.15)) go(moved < 0 ? 1 : -1);
+  else place(true);
+}
+carousel.addEventListener("pointerup", release);
+carousel.addEventListener("pointercancel", release);  // a vertical swipe scrolls the page
+$(".prev").addEventListener("click", () => go(-1));
+$(".next").addEventListener("click", () => go(1));
+for (const b of document.querySelectorAll(".tabs button")) {
+  b.addEventListener("click", () => {
+    const k = KINDS.indexOf(b.dataset.kind);
+    if (k !== current) go((k - current + 3) % 3 === 1 ? 1 : -1);
+  });
+}
+document.addEventListener("keydown", e => {
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === "ArrowLeft") go(-1);
+  else if (e.key === "ArrowRight") go(1);
+  else if (e.key === "Escape" && document.body.classList.contains("full")) toggleFull();
+});
+
+// Full screen: the views alone, still cycling. The browser's own full screen where it has
+// one for the views; otherwise they fill the window.
+
+function screenFull() {
+  return document.fullscreenElement || document.webkitFullscreenElement;
+}
+
+async function toggleFull() {
+  if (screenFull()) {
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  } else if (document.body.classList.contains("full")) {
+    document.body.classList.remove("full");
+  } else {
+    const ask = carousel.requestFullscreen || carousel.webkitRequestFullscreen;
+    try {
+      if (!ask) throw new Error("no full screen");
+      await ask.call(carousel);
+    } catch (e) {
+      document.body.classList.add("full");
+    }
+  }
+  fullLabel();
+}
+
+function fullLabel() {
+  const on = screenFull() || document.body.classList.contains("full");
+  $("#full").setAttribute("aria-label", on ? "Leave full screen" : "Full screen");
+  $("#corners").setAttribute("d", on ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"
+                                     : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5");
+}
+$("#full").addEventListener("click", toggleFull);
+document.addEventListener("fullscreenchange", fullLabel);
+document.addEventListener("webkitfullscreenchange", fullLabel);
+
+// The pictures.
+
+function showPicture(kind, info) {
+  const frame = document.getElementById(kind);
+  if (info.n && info.n !== shown[kind] && info.n !== loading[kind]) {
+    loading[kind] = info.n;
+    const next = new Image();
+    next.alt = frame.getAttribute("aria-label");
+    next.draggable = false;
+    next.onload = () => {
+      if (loading[kind] !== info.n) return;  // a newer one is on its way
+      const old = $("img", frame);
+      if (old) old.replaceWith(next); else frame.prepend(next);
+      shown[kind] = info.n;
+      meta[kind] = info;
+      loading[kind] = 0;
+      $(".empty", frame).style.display = "none";
+      tick();
+    };
+    next.onerror = () => { if (loading[kind] === info.n) loading[kind] = 0; };
+    next.src = `${kind}.jpg?n=${info.n}`;
+  }
+  const late = info.late && status.drawing;
+  if (!late) delete lateSince[kind];
+  else if (!(kind in lateSince)) lateSince[kind] = Date.now();
+  // With no picture yet, the spinner shows at once; otherwise only if it stays out of
+  // date.
+  const spin = late && (!shown[kind] || Date.now() - lateSince[kind] >= GRACE);
+  $(".spin", frame).style.display = spin ? "block" : "none";
+  const empty = $(".empty", frame);
+  let words = "";
+  if (!shown[kind] && !info.n) {
+    if (kind === "camera") words = "No camera still yet";
+    else if (!late) {
+      const ready = status.printer.status === "running" && status.printer.stage !== "printing";
+      words = status.why || (ready ? "Drawn once printing starts" : "Drawn while a print is watched");
+    }
+  }
+  empty.style.display = words ? "flex" : "none";
+  text(empty, words);
+}
+
+function render() {
+  const s = status, p = s.printer;
+  text($("#task"), s.task || "3D print monitor");
+  let state = p.status === null ? "Printer not reachable" : (STATES[p.status] || p.status);
+  if (p.status === "running" && p.stage !== "printing") state = "Getting ready";
+  const parts = [state];
+  if (p.layer !== null && p.layers) parts.push(`Layer ${p.layer} of ${p.layers}`);
+  if (p.percent !== null && p.percent !== undefined) parts.push(`${p.percent}%`);
+  text($("#state"), parts.join(" · "));
+  const timing = [];
+  if (s.started) timing.push(`Started ${clock(s.started)}`);
+  if (p.status === "running" && p.remaining) {
+    timing.push(`about ${span(p.remaining)} left, done around ${clock(s.now + 60 * p.remaining)}`);
+  }
+  text($("#timing"), timing.join(" · "));
+  document.title = s.task ? `${s.task} · ${state}` : "3D print monitor";
+
+  for (const kind of KINDS) showPicture(kind, s.pictures[kind]);
+
+  const notice = $("#notice");
+  notice.style.display = s.why ? "block" : "none";
+  text(notice, s.why || "");
+
+  problems(s, p);
+  list($("#events"), s.events.length ? s.events.map(e => ["", clock(e.time), e.text]) : [["", "", "Nothing yet"]]);
+}
+
+// What has gone wrong, if anything: failed parts, parts left out, something out of place,
+// and printer errors. While all goes as planned, nothing.
+function problems(s, p) {
+  const items = [];  // [class, words]
+  for (const x of s.parts) {
+    if (x.state === "failed") items.push(["bad", `${x.name} failed${p.skipped.includes(x.name) ? ", skipped" : ""}`]);
+  }
+  for (const name of p.skipped) {
+    if (!s.parts.some(x => x.name === name && x.state === "failed")) items.push(["", `${name} skipped`]);
+  }
+  if (s.out_of_place) items.push(["bad", "something out of place"]);
+  if (p.error) items.push(["bad", `printer error ${p.error}`]);
+  if (p.health) items.push(["bad", `printer reports ${p.health}`]);
+  const line = $("#problems");
+  line.replaceChildren(...items.flatMap(([cls, words], i) => {
+    const b = document.createElement("b");
+    if (cls) b.className = cls;
+    b.textContent = words;
+    return i ? [" · ", b] : [b];
+  }));
+}
+
+// The view shown: its layer, and how old its still is.
+function tick() {
+  if (!status) return;
+  const now = status.now + (Date.now() - polledAt) / 1000;
+  const kind = KINDS[current], m = meta[kind];
+  text($("#age"), m && shown[kind] ? `${m.layer ? `Layer ${m.layer} · ` : ""}${ago(now - m.time)}` : "");
+}
+
+async function poll() {
+  clearTimeout(timer);
+  if (document.hidden) return;  // a hidden tab doesn't count as watching
+  try {
+    const r = await fetch("status", { cache: "no-store" });
+    if (!r.ok) throw new Error(`status ${r.status}`);
+    status = await r.json();
+    polledAt = Date.now();
+    failing = 0;
+    render();
+    tick();
+  } catch (e) {
+    failing += 1;
+  }
+  $("#lost").style.display = failing ? "block" : "none";
+  timer = setTimeout(poll, failing ? 2000 : 1000);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearTimeout(timer); else poll();
+});
+place(false);
+setInterval(tick, 1000);
+poll();
+</script>
+</body>
+</html>

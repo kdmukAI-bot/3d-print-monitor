@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """Watch every print on a Bambu Lab P1S, and send a Telegram alert with the camera's still
-when Claude sees a failure in it or the printer reports one.
+when the AI review sees a failure in it or the printer reports one.
 
 It stays connected to the printer over the local network (printer.py), which reports every
 change of its state. While a print runs, every --every seconds it takes a still from the
-printer's camera and asks Claude (through the Claude Code CLI, on a Claude plan) whether
-the part is still standing and printing cleanly, showing it the slicer's preview of the
-plate as what is being printed. It pauses the print once --pause-after checks in a row see
+printer's camera and asks an AI agent (the AI review; see ask_claude) whether the part is
+still standing and printing cleanly, showing it the slicer's preview of the plate as what
+is being printed. It pauses the print once --pause-after checks in a row see
 a problem. Run as a user service (3d-print-monitor.service), it waits for a print, watches
 it, and waits for the next, with the printer switched off in between or not. The finish
 message's still is taken after the toolhead parks and before the bed drops.
 
+With [page] on, it serves a web page that shows the print as it happens (live_page.py).
+
 With [checks] on in the settings, it also compares every still with the job's G-code, part
-by part and without AI (live_checks.py). What that finds goes to Claude at once, with a
-picture of the place before, after, and marked. If Claude agrees, or can't be reached, the
-alert goes out. A part that is down then pauses the print at once; anything else counts as
+by part and without AI (live_checks.py). What that finds goes to the AI review at once,
+with a picture of the place before, after, and marked. If the AI review agrees, or can't
+be run, the alert goes out. A part that is down then pauses the print at once; anything else counts as
 one problem check, with the next one soon after.
+
+With --no-ai there is no AI review, and no AI agent is needed: what the checks without AI
+find goes out as they found it, the page works as before, and there are no looks every
+--every seconds.
 
     monitor.py                  # watch prints, forever
     monitor.py --once           # one check now, no alerts
@@ -33,6 +39,7 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -60,9 +67,11 @@ PARKED_BY = 25  # seconds after the last layer; a steady view later may be the l
 PRINTER = None  # a printer.Printer
 TELEGRAM_TOKEN = Path()
 TELEGRAM_CHAT = Path()
-CROP_TOP = 0  # rows cut from the top of each still before Claude sees it
+CROP_TOP = 0  # rows cut from the top of each still before the AI review sees it
 CHECKS = {}  # the [checks] table
-OFTEN = 180  # seconds between Claude's checks, at most, while the others aren't working
+PAGE_SETTINGS = {}  # the [page] table
+PAGE = None  # the live_page.Page, if it runs
+OFTEN = 180  # the most seconds between the AI review's looks while the checks don't work
 reached = None  # whether the printer could be reached at the last look
 
 SYSTEM = """You check stills from the camera inside a Bambu Lab P1S 3D printer, looking
@@ -108,6 +117,12 @@ def log(msg):
         f.write(line + "\n")
 
 
+def on_page(text):
+    """Put something on the live page's list, if it runs."""
+    if PAGE:
+        PAGE.event(text)
+
+
 def printer():
     """The printer's state (see Printer.state). Logs when it comes and goes."""
     global reached
@@ -137,7 +152,8 @@ def save(jpeg, tag):
 
 
 def skipped_note():
-    """For Claude: the names of the objects that the printer is skipping, or nothing."""
+    """For the AI review: the names of the objects that the printer is skipping, or
+    nothing."""
     try:
         names = PRINTER.names()
         names = [names[i] for i in PRINTER.state()["skipped"] if i in names]
@@ -158,7 +174,7 @@ def cover():
 
 def crop(jpeg):
     """The still without its top CROP_TOP rows (the gantry and the toolhead's upper
-    body), so Claude looks at the plate and the nozzle's plane."""
+    body), so the AI review looks at the plate and the nozzle's plane."""
     if not CROP_TOP:
         return jpeg
     from PIL import Image  # only needed for cropping
@@ -182,8 +198,8 @@ class FinishStill(threading.Thread):
     the bed drops 100 mm, which takes most of the print out of view, and only then does
     the status turn to "finish". So this takes stills from the end of the last layer and
     keeps the first one in which nothing has moved since the two before it, or the first
-    of all if that never comes. It has its own thread because a check by Claude can take
-    longer than the toolhead stays parked."""
+    of all if that never comes. It has its own thread because a look by the AI review can
+    take longer than the toolhead stays parked."""
 
     def __init__(self):
         super().__init__(daemon=True)
@@ -222,7 +238,7 @@ class FinishStill(threading.Thread):
 
 def load_config(path):
     """Read the settings file into the module's settings."""
-    global PRINTER, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS
+    global PRINTER, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS, PAGE_SETTINGS
     with open(path, "rb") as f:
         cfg = tomllib.load(f)
     p, tg = cfg["printer"], cfg["telegram"]
@@ -231,6 +247,7 @@ def load_config(path):
     TELEGRAM_CHAT = Path(tg["chat_id_file"]).expanduser()
     CROP_TOP = int(cfg.get("camera", {}).get("crop_top", 0))
     CHECKS = cfg.get("checks", {})
+    PAGE_SETTINGS = cfg.get("page", {})
 
 
 def image_block(data, media_type="image/jpeg"):
@@ -238,31 +255,65 @@ def image_block(data, media_type="image/jpeg"):
                                           data=base64.b64encode(data).decode()))
 
 
-def judge(jpeg, earlier, preview, part, where, model, claude, found=None):
-    """Ask Claude about a still: (status, reason). earlier is the last still judged ok,
-    preview the slicer's preview of the plate, and part a description; any may be None.
-    found: a live_checks.Problem, to judge its picture in place of the still."""
-    content = []
+def judge(jpeg, earlier, preview, part, where, model, agent, found=None):
+    """Ask the AI review about a still: (status, reason). earlier is the last still judged
+    ok, preview the slicer's preview of the plate, and part a description; any may be
+    None. found: a live_checks.Problem, to judge its picture in place of the still. agent
+    and model: the AI agent to ask, and its model."""
+    content = []  # text, and images as (bytes, media type)
     if preview is not None:
-        content += [dict(type="text", text="The slicer's preview of the plate, finished:"),
-                    image_block(preview, "image/png")]
+        content += ["The slicer's preview of the plate, finished:", (preview, "image/png")]
     if earlier is not None:
-        content += [dict(type="text", text="An earlier still, judged ok:"),
-                    image_block(crop(earlier))]
-    content += [dict(type="text", text=FOUND.format(what=found.what) if found else
-                     "The still to judge, taken just now:"),
-                image_block(found.jpeg if found else crop(jpeg)),
-                dict(type="text", text=(f"What is printing: {part} " if part else "")
-                     + f"{where} {TOOLHEAD_HIDES} Reply with the JSON object only.")]
-    msg = dict(type="user", message=dict(role="user", content=content))
-    cmd = [claude, "-p", "--model", model, "--input-format", "stream-json",
+        content += ["An earlier still, judged ok:", (crop(earlier), "image/jpeg")]
+    content += [FOUND.format(what=found.what) if found else "The still to judge, taken just now:",
+                (found.jpeg if found else crop(jpeg), "image/jpeg"),
+                (f"What is printing: {part} " if part else "")
+                + f"{where} {TOOLHEAD_HIDES} Reply with the JSON object only."]
+    try:
+        text = ask_claude(agent, model, SYSTEM, content)
+    except AgentError as e:
+        return "error", str(e)
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        verdict = json.loads(text[start:end + 1])
+        status = verdict["status"]
+        if status not in ("ok", "problem", "unclear"):
+            raise ValueError(status)
+        return status, verdict.get("reason", "")
+    except (ValueError, KeyError):
+        return "error", f"The AI agent's answer wasn't the expected JSON: {text[:200]}"
+
+
+class AgentError(Exception):
+    """The AI agent gave no answer: why, in words."""
+
+
+# The AI agent. The AI review was built and tested only with Claude, through the Claude
+# Code CLI on a Claude plan: these two functions are all that is particular to it, and
+# another agent would need its own pair.
+
+def find_claude():
+    """The Claude Code CLI's path, or None if it isn't installed."""
+    cli = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
+    return cli if os.access(cli, os.X_OK) else None
+
+
+def ask_claude(cli, model, system, content):
+    """Claude's answer, in text, to the system prompt and the content (text, and images as
+    (bytes, media type)), through the Claude Code CLI at cli. The images go in as base64
+    blocks in one stream-json message, so Claude needs no tools, and --system-prompt
+    replaces Claude Code's own prompt. Raises AgentError if no answer comes."""
+    blocks = [dict(type="text", text=x) if isinstance(x, str) else image_block(*x)
+              for x in content]
+    msg = dict(type="user", message=dict(role="user", content=blocks))
+    cmd = [cli, "-p", "--model", model, "--input-format", "stream-json",
            "--output-format", "stream-json", "--verbose", "--tools", "",
-           "--strict-mcp-config", "--no-session-persistence", "--system-prompt", SYSTEM]
+           "--strict-mcp-config", "--no-session-persistence", "--system-prompt", system]
     try:
         run = subprocess.run(cmd, input=json.dumps(msg) + "\n", capture_output=True,
                              text=True, timeout=180, cwd=STATE)
     except subprocess.TimeoutExpired:
-        return "error", "Claude took over 3 minutes to answer"
+        raise AgentError("The AI agent took over 3 minutes to answer")
     result = None
     for line in run.stdout.splitlines():
         try:
@@ -273,22 +324,17 @@ def judge(jpeg, earlier, preview, part, where, model, claude, found=None):
             result = ev
     if result is None or result.get("is_error"):
         tail = (run.stderr or run.stdout)[-300:].strip()
-        return "error", f"Claude gave no answer (exit {run.returncode}): {tail}"
-    text = result.get("result", "").strip()
-    start, end = text.find("{"), text.rfind("}")
-    try:
-        verdict = json.loads(text[start:end + 1])
-        status = verdict["status"]
-        if status not in ("ok", "problem", "unclear"):
-            raise ValueError(status)
-        return status, verdict.get("reason", "")
-    except (ValueError, KeyError):
-        return "error", f"Claude's answer wasn't the expected JSON: {text[:200]}"
+        raise AgentError(f"The AI agent gave no answer (exit {run.returncode}): {tail}")
+    return result.get("result", "").strip()
 
 
-def telegram(text, jpeg=None):
+def telegram(text, jpeg=None, link=None):
     """Send a message, with the still as a photo if one is given, to the Telegram chat
-    in the settings. Failures are logged, never raised."""
+    in the settings, and to the live page's list. link: the live page's address, for
+    Telegram only. Failures are logged, never raised."""
+    on_page(text)
+    if link:
+        text = f"{text} Live view: {link}"
     token = TELEGRAM_TOKEN.read_text().strip()
     chat = TELEGRAM_CHAT.read_text().strip()
     url = f"https://api.telegram.org/bot{token}/"
@@ -335,7 +381,7 @@ def where(p):
             f"{100 * p['layer'] // p['layers']}% of the way up.")
 
 
-def once(args, claude):
+def once(args, agent):
     p = printer()
     log(f"printer: {p}")
     jpeg = snapshot()
@@ -344,18 +390,45 @@ def once(args, claude):
     path = save(jpeg, "once")
     t = time.time()
     status, reason = judge(jpeg, None, cover(), args.part, where(p) + skipped_note(),
-                           args.model, claude)
+                           args.model, agent)
     log(f"{status}: {reason} ({time.time() - t:.0f} s, {path})")
 
 
-def serve(args, claude):
+def serve(args, agent):
     """Watch every print: wait for one to start, watch it, and wait again."""
-    log(f"watching for prints; checks every {args.every} s with {args.model}, "
-        f"pause after {args.pause_after or 'never'}")
+    asking = (f"the AI review every {args.every} s with {args.model}" if agent
+              else "without the AI review")
+    log(f"watching for prints; {asking}, pause after {args.pause_after or 'never'}")
     while True:
         while printer()["status"] not in ("running", "pause"):
             time.sleep(POLL)
-        watch(args, claude)
+        watch(args, agent)
+
+
+def start_page():
+    """Serve the live page, if it is on."""
+    global PAGE
+    if not PAGE_SETTINGS.get("enabled"):
+        return
+    from live_page import Page
+    host, port = PAGE_SETTINGS.get("host", "127.0.0.1"), int(PAGE_SETTINGS.get("port", 8765))
+    try:
+        PAGE = Page(host, port, PRINTER, log, STATE, bool(CHECKS.get("enabled"))).start()
+    except OSError as e:
+        log(f"no live page: can't serve it on {host}:{port}: {e}")
+        return
+    log(f"the live page is at {page_link()}")
+
+
+def page_link():
+    """The live page's address for messages: [page] link, or else one made from host
+    and port, with this computer's name when host is all of its addresses."""
+    if PAGE_SETTINGS.get("link"):
+        return PAGE_SETTINGS["link"]
+    host, port = PAGE_SETTINGS.get("host", "127.0.0.1"), int(PAGE_SETTINGS.get("port", 8765))
+    if host in ("0.0.0.0", "::", ""):
+        host = socket.gethostname()
+    return f"http://{host}:{port}/"
 
 
 def start_checks(found, record):
@@ -382,7 +455,7 @@ def start_checks(found, record):
     return checks
 
 
-def watch(args, claude):
+def watch(args, agent):
     """Watch the print that is running, until it ends."""
     p = printer()
     task = p["task"]
@@ -391,15 +464,20 @@ def watch(args, claude):
                if args.pause_after else "never pauses the print")
     if args.pause_after and p["signed"]:
         pausing = "can't pause the print, because the printer's Developer Mode is off"
-    telegram(f"Watching {task} on the P1S: a still every {args.every // 60} min, "
-             f"judged by Claude {args.model}; {pausing}. {where(p)}", jpeg)
+    if agent:
+        judging = f"a still every {args.every // 60} min, judged by AI ({args.model})"
+    else:
+        judging = ("judged only by the checks without AI" if CHECKS.get("enabled")
+                   else "printer errors only, with no AI review")
+    said = (f"Watching {task} on the P1S: {judging}; {pausing}.", where(p))
+    telegram(" ".join(x for x in said if x), jpeg, PAGE and page_link())
     log(f"print started: {task}")
     final = FinishStill()
     final.start()
     problems = queue.Queue()
     checks = start_checks(problems, args.record and Path(args.record).expanduser()
                           / f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
-    note = ""  # what Claude should know besides the layer
+    note = ""  # what the AI review should know besides the layer
     halted, pressed = False, None  # the printer is paused; when this paused it
     earlier, strikes, unclear, errors, told = None, 0, 0, 0, set()
     last_check, last_jpeg, blind, gone = 0.0, None, 0, None
@@ -447,7 +525,7 @@ def watch(args, claude):
             told.update(codes)
         rare = checks and checks.working() and not strikes
         every = args.every if rare else min(args.every, OFTEN)
-        if p["status"] == "running" and time.time() - last_check >= every:
+        if agent and p["status"] == "running" and time.time() - last_check >= every:
             last_check = time.time()
             jpeg = snapshot()
             # A live camera never gives the same JPEG twice, so an identical one is
@@ -463,9 +541,10 @@ def watch(args, claude):
             else:
                 blind, last_jpeg = 0, jpeg
                 status, reason = judge(jpeg, earlier, cover(), args.part,
-                                       where(p) + skipped_note() + note, args.model, claude)
+                                       where(p) + skipped_note() + note, args.model, agent)
                 save(jpeg, status)
                 log(f"layer {p['layer']}/{p['layers']}: {status}: {reason}")
+                on_page(f"AI review, layer {p['layer']}: {status}: {reason}")
                 if status == "ok":
                     earlier, strikes, unclear, errors = jpeg, 0, 0, 0
                 elif status == "problem":
@@ -494,15 +573,25 @@ def watch(args, claude):
         p = printer()
         if p["status"] != "running":
             continue
-        status, reason = judge(None, None, cover(), args.part,
-                               where(p) + skipped_note() + note, args.model, claude, found)
-        save(found.jpeg, f"found-{status}")
-        log(f"layer {p['layer']}/{p['layers']}: {found.what}. Claude: {status}: {reason}")
-        if status == "ok":
-            continue
-        says = dict(problem=f"Claude agrees: {reason}", unclear=f"Claude can't tell: {reason}",
-                    error="Claude couldn't be asked.")[status]
-        telegram(f"Possible failure on {task}: {found.what}. {says} {where(p)}", found.jpeg)
+        if agent:
+            status, reason = judge(None, None, cover(), args.part,
+                                   where(p) + skipped_note() + note, args.model, agent, found)
+            save(found.jpeg, f"found-{status}")
+            review = f"{found.what}. AI review: {status}: {reason}"
+            log(f"layer {p['layer']}/{p['layers']}: {review}")
+            on_page(f"The checks, layer {p['layer']}: {review}")
+            if status == "ok":
+                continue
+            says = dict(problem=f"The AI review agrees: {reason}",
+                        unclear=f"The AI review can't tell: {reason}",
+                        error="The AI review couldn't be run.")[status]
+        else:  # as the checks found it
+            status, says = "problem", ""
+            save(found.jpeg, "found")
+            log(f"layer {p['layer']}/{p['layers']}: {found.what}")
+            on_page(f"The checks, layer {p['layer']}: {found.what}.")
+        said = (f"Possible failure on {task}: {found.what}.", says, where(p))
+        telegram(" ".join(x for x in said if x), found.jpeg)
         if status == "unclear":
             continue
         strikes, last_check = strikes + 1, time.time()
@@ -513,24 +602,35 @@ def watch(args, claude):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--part", default=None,
-                    help="what is printing, as Claude should picture it (optional: Claude "
-                         "also gets the slicer's preview of the plate)")
-    ap.add_argument("--every", type=int, default=180, help="seconds between checks")
-    ap.add_argument("--model", default="sonnet", help="Claude model for the checks")
+                    help="what is printing, as the AI review should picture it (optional: "
+                         "it also gets the slicer's preview of the plate)")
+    ap.add_argument("--every", type=int, default=180,
+                    help="seconds between the AI review's looks at a still")
+    ap.add_argument("--model", default="sonnet", help="the AI agent's model")
     ap.add_argument("--pause-after", type=int, default=2,
                     help="press Pause after this many problem checks in a row (0: never)")
     ap.add_argument("--record", metavar="FOLDER",
                     help="with the checks on every still: keep the stills of each print in "
                          "a folder of its own in here, for replay.py and overlay.py")
-    ap.add_argument("--once", action="store_true", help="one check now, no alerts")
+    ap.add_argument("--once", action="store_true",
+                    help="one look by the AI review now, printed, with no alerts")
+    ap.add_argument("--no-ai", action="store_true",
+                    help="no AI review: only the checks without AI judge the stills")
     ap.add_argument("--config", default=str(CONFIG), help="the settings file")
     args = ap.parse_args()
     load_config(args.config)
-    claude = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-    if not os.access(claude, os.X_OK):
-        sys.exit("can't find the claude CLI")
+    agent = None
+    if args.once and args.no_ai:
+        sys.exit("--once runs the AI review, so it can't be used with --no-ai")
+    if not args.no_ai:
+        agent = find_claude()
+        if agent is None:
+            sys.exit("can't find the claude CLI, which the AI review runs "
+                     "(--no-ai: watch without it)")
     STATE.mkdir(parents=True, exist_ok=True)
-    (once if args.once else serve)(args, claude)
+    if not args.once:
+        start_page()
+    (once if args.once else serve)(args, agent)
 
 
 if __name__ == "__main__":
