@@ -32,11 +32,13 @@ def certificate(folder, serial=SERIAL):
 
 class StandIn:
     """state: what it reports; still: a function that gives the latest JPEG; files: {path:
-    contents}; heard: the commands it was sent; refuse: whether it turns commands down."""
+    contents}; heard: the commands it was sent; refuse: whether it turns commands down;
+    busy: how many downloads to turn down with 425, as the printer can."""
 
     def __init__(self, crt, key, state, still=None, files=None):
         self.state, self.still, self.files = dict(state), still, files or {}
         self.heard, self.refuse, self.clients, self.on = [], False, [], True
+        self.busy = 0
         self.act = lambda message: None  # called with each command
         self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.ctx.load_cert_chain(crt, key)
@@ -185,7 +187,11 @@ class StandIn:
                 port = self.listen(hold, once=True)
                 say(f"227 here (127,0,0,1,{port // 256},{port % 256})")
             elif word == "RETR":
-                if rest in self.files:
+                if self.busy:
+                    self.busy -= 1
+                    data.clear()
+                    say("425 can't open data connection")
+                elif rest in self.files:
                     give(self.files[rest])
                 else:
                     data.clear()

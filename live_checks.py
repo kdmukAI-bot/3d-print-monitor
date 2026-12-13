@@ -74,13 +74,18 @@ class LiveChecks(threading.Thread):
         return self.is_alive() and time.time() - self.judged < ALIVE
 
     def run(self):
+        page = monitor.PAGE
+        if page:
+            page.checks_stopped(None)
         try:
             self.check()
         except Exception as e:  # the monitor then runs the AI review more often
             monitor.log(f"the checks on every still stopped: {e!r}")
+            if page:
+                page.checks_stopped(str(e).strip() or type(e).__name__)
         finally:
-            if monitor.PAGE:
-                monitor.PAGE.end()
+            if page:
+                page.end()
 
     def check(self):
         text = fetch_job()

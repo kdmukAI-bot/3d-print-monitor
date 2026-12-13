@@ -151,6 +151,12 @@ class PrinterTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.printer.job()
 
+    def test_a_turned_down_download_can_be_tried_again(self):
+        self.there.busy = 1
+        with self.assertRaisesRegex(OSError, "425"):  # which the callers catch
+            self.printer.job()
+        self.assertEqual(self.printer.job(), JOB)
+
     def test_pause(self):
         self.printer.pause()
         self.assertEqual([m["print"]["command"] for m in self.there.heard], ["pause"])

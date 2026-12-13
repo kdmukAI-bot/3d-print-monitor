@@ -134,6 +134,7 @@ class Page:
         self.events = collections.deque(maxlen=EVENTS)
         self.job = None  # composite.serve's first request, while a print is watched
         self.task, self.parts, self.names, self.started, self.why = None, [], {}, None, None
+        self.stopped = None  # why this print's checks stopped, in words
         self.drawer, self.failed = None, -1e9
         # start_view: the layer for the start's view, while it is wanted
         self.start_view, self.finish = None, False
@@ -171,6 +172,12 @@ class Page:
             self.start_view, self.finish = max(1, layer or 1), False
         with self.wake:
             self.wake.notify_all()
+
+    def checks_stopped(self, why):
+        """The checks on this print's stills stopped, so it gets no views: why, in
+        words, or None as a print's checks start."""
+        with self.lock:
+            self.stopped = why
 
     def still(self, now, jpeg, layer, status, stage, skip):
         """A still that the checks took, before they judge it (judged). Like the checks,
@@ -319,6 +326,8 @@ class Page:
             names, why = self.names, self.why
             if why is None and not self.checks and p["status"] == "running":
                 why = "The views are drawn only with the checks on ([checks] in the settings)."
+            if why is None and self.stopped and p["status"] in ("running", "pause"):
+                why = f"No views for this print: the checks stopped ({self.stopped})."
             cam = self.camera
             # Out of date only while there is a still to draw: printing, and not after a
             # pause until the next layer (still).

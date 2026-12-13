@@ -141,6 +141,15 @@ class PageTest(unittest.TestCase):
         self.printer.now["status"] = "pause"
         self.assertFalse(late())  # nothing is being drawn
 
+    def test_a_notice_while_the_checks_have_stopped(self):
+        self.page.checks_stopped("no G-code for this print")
+        self.assertIn("no G-code for this print", self.page.status()["why"])
+        self.printer.now["status"] = "finish"  # only while the print lasts
+        self.assertIsNone(self.page.status()["why"])
+        self.printer.now["status"] = "running"
+        self.page.checks_stopped(None)  # the next print's checks start
+        self.assertIsNone(self.page.status()["why"])
+
     def test_it_serves_the_page_its_status_and_the_pictures(self):
         self.page.start()
         url = f"http://127.0.0.1:{self.page.server.server_address[1]}"

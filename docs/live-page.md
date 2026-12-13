@@ -56,7 +56,8 @@ clock times show in your own time zone.
   then the bed is a few millimeters low while the nozzle heats again, and the checks
   wait too.
 - With no picture yet, the frame says why: no camera still yet, the drawing waits for
-  printing to start, or the checks are off.
+  printing to start, the checks are off, or they stopped during this print (for example,
+  when the printer never gave its file for the print).
 - If the monitor stops answering, a banner says so, and the page picks up again by itself
   when the monitor is back. A reload is never needed, between prints included.
 

@@ -297,7 +297,7 @@ class Printer:
         self.host, self.serial, self.ca, self.ports = host, serial, ca, ports
         self.code_file, self.lock = Path(code_file).expanduser(), threading.Lock()
         self.reports = self.camera = None
-        self._job = None, None
+        self._job, self.job_lock = (None, None), threading.Lock()
 
     def code(self):
         return self.code_file.read_text().strip()
@@ -377,33 +377,40 @@ class Printer:
         names += [task + end for end in ("", ".gcode.3mf", ".3mf")
                   if task and (task + end).endswith(".3mf")]
         paths = [folder + n.lstrip("/") for n in names for folder in ("/", "/cache/")]
-        with Files(self) as ftp:
-            for path in dict.fromkeys(paths):
-                if data := ftp.fetch(f"RETR {path}"):
-                    yield data
-            # The slicer may have changed the spaces and signs in the name.
-            plain = lambda n: re.sub(r"[\W_]+", "", re.sub(r"(\.gcode)?\.3mf$", "", n.lower()))
-            for folder in ("/", "/cache/") if task else ():
-                for line in (ftp.fetch(f"NLST {folder}") or b"").decode().splitlines():
-                    name = line.rsplit("/", 1)[-1]
-                    if (name.endswith(".3mf") and plain(name) == plain(task)
-                            and folder + name not in paths):
-                        yield ftp.fetch(f"RETR {folder}{name}") or b""
+        try:
+            with Files(self) as ftp:
+                for path in dict.fromkeys(paths):
+                    if data := ftp.fetch(f"RETR {path}"):
+                        yield data
+                # The slicer may have changed the spaces and signs in the name.
+                plain = lambda n: re.sub(r"[\W_]+", "", re.sub(r"(\.gcode)?\.3mf$", "", n.lower()))
+                for folder in ("/", "/cache/") if task else ():
+                    for line in (ftp.fetch(f"NLST {folder}") or b"").decode().splitlines():
+                        name = line.rsplit("/", 1)[-1]
+                        if (name.endswith(".3mf") and plain(name) == plain(task)
+                                and folder + name not in paths):
+                            yield ftp.fetch(f"RETR {folder}{name}") or b""
+        except ftplib.Error as e:  # such as 425, no connection for the file: try again
+            raise OSError(f"the printer's file server said {str(e).strip()}") from e
 
     def job(self):
         """The current job's file (a .gcode.3mf, or plain G-code). Its number of layers
-        has to be the printer's, since an older job's file can have the same name."""
-        s = self.state()
-        key = s["task"], s["layers"]
-        if self._job[0] != key:
-            for data in self.files():
-                if layers_in(data) == s["layers"]:
-                    self._job = key, data
-                    break
-            else:
-                raise ValueError(f"the printer has no file for {s['task']} with "
-                                 f"{s['layers']} layers")
-        return self._job[1]
+        has to be the printer's, since an older job's file can have the same name.
+        Raises OSError or EOFError if the download fails, ValueError if there is no such
+        file. One download at a time: at a print's start the checks and the AI review
+        both want the file, and the second then has it from the first."""
+        with self.job_lock:
+            s = self.state()
+            key = s["task"], s["layers"]
+            if self._job[0] != key:
+                for data in self.files():
+                    if layers_in(data) == s["layers"]:
+                        self._job = key, data
+                        break
+                else:
+                    raise ValueError(f"the printer has no file for {s['task']} with "
+                                     f"{s['layers']} layers")
+            return self._job[1]
 
     def cover(self):
         """The slicer's preview of the plate (a PNG), or None."""
