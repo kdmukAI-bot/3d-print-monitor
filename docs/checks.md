@@ -79,7 +79,10 @@ six reports stay the same.
   by the type that the job was sliced for.
 - A part that shifted is found from about 2 mm near the camera and 3 mm at the far side.
 - The first 10 layers aren't judged, nor is the rest of a layer in which the print was
-  paused.
+  paused. Nor are stills taken during a filament change or the print's end, while the
+  printer has lowered the bed and the toolhead is away at the cutter or the purge chute.
+- In a print sliced by object, only the outline from 1 mm below the nozzle down counts,
+  so while the next object is low, little or none of a finished one is judged.
 - A part that stops growing (a clog) shows slowly: half of its outline, down to 60 mm
   below the nozzle, has to be missing first.
 - Parts are told apart by the object labels in the slicer's G-code. Without them, the

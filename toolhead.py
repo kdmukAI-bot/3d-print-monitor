@@ -304,13 +304,18 @@ class PathMask:
         self.px -= self.px.mean(1, keepdims=True)
         self._layer = None, None
 
-    def stretches(self, xy):
+    def stretches(self, xy, changing=None):
         """(the middle of every stretch of EXPOSURE seconds along a path sampled every
-        moves.DT, the library's stills along each)."""
+        moves.DT, the library's stills along each, and whether each is part of a filament
+        change). changing: whether each sample is (by default, none is)."""
         n = round(EXPOSURE / moves.DT)
-        xy = np.r_[np.repeat(xy[:1], n // 2, 0), xy, np.repeat(xy[-1:], n // 2, 0)]
+        pad = lambda a: np.r_[np.repeat(a[:1], n // 2, 0), a, np.repeat(a[-1:], n // 2, 0)]
+        if changing is None:
+            changing = np.zeros(len(xy), bool)
+        xy, changing = pad(xy), pad(changing)
         view = np.lib.stride_tricks.sliding_window_view
-        return view(xy, n, axis=0).mean(-1)[::2], view(self.tree.query(xy)[1], n)[::2]
+        return (view(xy, n, axis=0).mean(-1)[::2], view(self.tree.query(xy)[1], n)[::2],
+                view(changing, n).any(-1)[::2])
 
     def of_layer(self, layer, skip=()):
         """The stretches of a layer and of the ones either side of it, since the layer
@@ -320,17 +325,25 @@ class PathMask:
         if self._layer[0] != key:
             m = np.concatenate([self.path.layer(k, skip)
                                 for k in (layer - 1, layer, layer + 1)])
-            self._layer = key, self.stretches(moves.in_time(m)[0]) if len(m) > 1 else None
+            stretches = None
+            if len(m) > 1:
+                xy, reached = moves.in_time(m)
+                # Each sample belongs to the move that ends at the next point.
+                end = np.searchsorted(reached, np.arange(len(xy)) * moves.DT)
+                stretches = self.stretches(xy, m[np.clip(end, 0, len(m) - 1), 8] > 0)
+            self._layer = key, stretches
         return self._layer[1]
 
     def mask(self, image, stretches, frame=None):
         """Pixels the toolhead may cover in a still, blur included, or None if the path
-        passes nowhere near it; at library size, or the frame's (width, height)."""
+        passes nowhere near it outside a filament change (so the toolhead is away, at the
+        cutter or the purge chute, or out of sight); at library size, or the frame's
+        (width, height)."""
         i, pos, _ = self.lib.locate(image)
         if stretches is None:
             return None
-        middle, idx = stretches
-        near = np.hypot(*(middle - pos).T) <= NEAR
+        middle, idx, changing = stretches
+        near = (np.hypot(*(middle - pos).T) <= NEAR) & ~changing
         if not near.any():
             return None
         idx = np.unique(np.sort(idx[near], axis=1), axis=0)

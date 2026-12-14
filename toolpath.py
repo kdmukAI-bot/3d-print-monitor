@@ -1,6 +1,7 @@
 """Read the G-code a Bambu Lab printer runs (from Bambu Studio or OrcaSlicer) into
 extrusion segments: where the nozzle laid plastic, at what height, on which layer, and as
-which feature (outer wall, sparse infill, brim, and so on) of which object.
+which feature (outer wall, sparse infill, brim, and so on) of which object, in which
+filament (the AMS slot the G-code's T commands pick).
 
 It reads a plain .gcode file or the .gcode.3mf sent to the printer (which holds
 Metadata/plate_<n>.gcode). Arcs (G2 and G3, from the slicer's arc fitting) are split into
@@ -22,6 +23,8 @@ WORD = re.compile(r"([A-Z])([-+]?[0-9]*\.?[0-9]+)")
 OBJECT = re.compile(r"printing object (.*) id:\d+ copy \d+")
 LABEL_START = "start printing object, unique label id:"
 LABEL_STOP = "stop printing object, unique label id:"
+TOOL = re.compile(r"T(\d+)")  # T0 to T254 pick a filament; T255 unloads, T1000 is a routine
+CHANGE = re.compile(r"M62([01]) S\d+A")  # a filament change's start (M620) and end (M621)
 
 
 @dataclass
@@ -38,6 +41,7 @@ class Toolpath:
     layer: np.ndarray
     feature: np.ndarray  # index into features
     obj: np.ndarray  # the object's label ID, or -1 outside any object
+    tool: np.ndarray  # the filament: its index in the slicer's lists, such as its colors
     features: list = field(default_factory=list)
     layer_z: dict = field(default_factory=dict)  # layer number: nozzle height, mm
     settings: dict = field(default_factory=dict)  # the slicer's config block
@@ -47,11 +51,18 @@ class Toolpath:
     def layers(self):
         return max(self.layer_z) if self.layer_z else 0
 
+    def nozzle_z(self, layer):
+        """The nozzle's height once a layer is done: the layer's own, or the next layer's
+        if that is lower, as when a print by object moves on to its next object and the
+        bed rises again."""
+        z = self.layer_z[layer]
+        return min(z, self.layer_z.get(layer + 1, z))
+
     def select(self, mask):
         """A Toolpath of the segments where mask is true."""
         pick = dict((k, getattr(self, k)[mask]) for k in
                     ("x0", "y0", "x1", "y1", "z", "width", "height", "layer", "feature",
-                     "obj"))
+                     "obj", "tool"))
         return Toolpath(**pick, features=self.features, layer_z=self.layer_z,
                         settings=self.settings, objects=self.objects)
 
@@ -90,13 +101,13 @@ def plain_names(names):
 def parse(text):
     """Parse G-code text into a Toolpath."""
     cols = dict((k, []) for k in ("x0", "y0", "x1", "y1", "z", "width", "height",
-                                  "layer", "feature", "obj"))
+                                  "layer", "feature", "obj", "tool"))
     features, layer_z, settings = ["(none)"], {}, {}
     x = y = z = 0.0
     abs_xyz, abs_e, e_pos = True, False, 0.0
     layer, feat, width, height = 0, 0, 0.4, 0.2
     in_config, z_height = False, 0.0
-    objects, name, obj = {}, "object", -1
+    objects, name, obj, tool = {}, "object", -1, 0
 
     def add(xa, ya, xb, yb, zz):
         cols["x0"].append(xa)
@@ -109,6 +120,7 @@ def parse(text):
         cols["layer"].append(layer)
         cols["feature"].append(feat)
         cols["obj"].append(obj)
+        cols["tool"].append(tool)
 
     for raw in text.splitlines():
         line = raw.strip()
@@ -149,7 +161,10 @@ def parse(text):
         if not code:
             continue
         cmd = code.split(None, 1)[0].upper()
-        if cmd == "G90":
+        picked = TOOL.fullmatch(cmd)
+        if picked and int(picked.group(1)) < 255:
+            tool = int(picked.group(1))
+        elif cmd == "G90":
             abs_xyz = True
         elif cmd == "G91":
             abs_xyz = False
@@ -199,7 +214,7 @@ def parse(text):
                 add(x, y, nx, ny, nz)
             x, y, z = nx, ny, nz
 
-    arr = dict((k, np.asarray(v, dtype=np.int32 if k in ("layer", "feature", "obj")
+    arr = dict((k, np.asarray(v, dtype=np.int32 if k in ("layer", "feature", "obj", "tool")
                               else np.float32)) for k, v in cols.items())
     return Toolpath(**arr, features=features, layer_z=layer_z, settings=settings,
                     objects=plain_names(objects))

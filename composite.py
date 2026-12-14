@@ -172,7 +172,9 @@ class Drawing:
     def __init__(self, job, power, threads=6):
         """power: the chamber's lights (lighting.load)."""
         self.job, self.power, self.threads = job, power, threads
-        self.over = overlay.Overlay(job)
+        # The page shows several stills of each layer, so the layer's lines take the
+        # filament's color as they are printed.
+        self.over = overlay.Overlay(job, progress=True)
         self.cam = self.over.cam
         v, u = np.mgrid[0:self.cam.height, 0:self.cam.width]
         self.rays = self.cam.rays(u + 0.5, v + 0.5).astype(np.float32)

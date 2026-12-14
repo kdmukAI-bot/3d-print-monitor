@@ -279,25 +279,28 @@ document.addEventListener("webkitfullscreenchange", fullLabel);
 
 // The pictures.
 
-function showPicture(kind, info) {
+// A view's frame shows that view's pictures, or another's (src): the composite's shows
+// the camera's while there is nothing of the print to draw yet.
+function showPicture(kind, info, src = kind) {
   const frame = document.getElementById(kind);
-  if (info.n && info.n !== shown[kind] && info.n !== loading[kind]) {
-    loading[kind] = info.n;
+  const key = info.n ? `${src} ${info.n}` : "";
+  if (key && key !== shown[kind] && key !== loading[kind]) {
+    loading[kind] = key;
     const next = new Image();
     next.alt = frame.getAttribute("aria-label");
     next.draggable = false;
     next.onload = () => {
-      if (loading[kind] !== info.n) return;  // a newer one is on its way
+      if (loading[kind] !== key) return;  // a newer one is on its way
       const old = $("img", frame);
       if (old) old.replaceWith(next); else frame.prepend(next);
-      shown[kind] = info.n;
-      meta[kind] = info;
-      loading[kind] = 0;
+      shown[kind] = key;
+      meta[kind] = Object.assign({ src }, info);
+      loading[kind] = "";
       $(".empty", frame).style.display = "none";
       tick();
     };
-    next.onerror = () => { if (loading[kind] === info.n) loading[kind] = 0; };
-    next.src = `${kind}.jpg?n=${info.n}`;
+    next.onerror = () => { if (loading[kind] === key) loading[kind] = ""; };
+    next.src = `${src}.jpg?n=${info.n}`;
   }
   const late = info.late && status.drawing;
   if (!late) delete lateSince[kind];
@@ -336,7 +339,14 @@ function render() {
   text($("#timing"), timing.join(" · "));
   document.title = s.task ? `${s.task} · ${state}` : "3D print monitor";
 
-  for (const kind of KINDS) showPicture(kind, s.pictures[kind]);
+  // Until the print has a composite of its own (while the printer gets ready, and until
+  // the first is drawn), the composite's frame shows the camera's stills.
+  const ready = p.status === "running" && p.stage !== "printing";
+  const early = ready || (p.status === "running" && !s.pictures.composite.n);
+  for (const kind of KINDS) {
+    const src = kind === "composite" && early && s.pictures.camera.n ? "camera" : kind;
+    showPicture(kind, s.pictures[src], src);
+  }
 
   const notice = $("#notice");
   notice.style.display = s.why ? "block" : "none";
@@ -373,7 +383,8 @@ function tick() {
   if (!status) return;
   const now = status.now + (Date.now() - polledAt) / 1000;
   const kind = KINDS[current], m = meta[kind];
-  text($("#age"), m && shown[kind] ? `${m.layer ? `Layer ${m.layer} · ` : ""}${ago(now - m.time)}` : "");
+  const from = m && m.src !== kind ? "Camera · " : "";
+  text($("#age"), m && shown[kind] ? `${from}${m.layer ? `Layer ${m.layer} · ` : ""}${ago(now - m.time)}` : "");
 }
 
 async function poll() {

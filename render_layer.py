@@ -35,21 +35,37 @@ FEATURE_COLORS = {
 }
 
 
+def filament_colors(tp):
+    """Each filament's color from the slicer's settings, as RGB, in the order of the
+    G-code's T numbers (tp.tool)."""
+    out = []
+    for raw in tp.settings.get("filament_colour", "#FFFFFF").split(";"):
+        raw = raw.strip().lstrip("#")
+        try:
+            out.append(tuple(int(raw[i:i + 2], 16) for i in (0, 2, 4)))
+        except ValueError:
+            out.append((255, 255, 255))
+    return out
+
+
 def filament_color(tp):
-    """The first filament's color from the slicer's settings, as RGB."""
-    raw = tp.settings.get("filament_colour", "#FFFFFF").split(";")[0].strip().lstrip("#")
-    try:
-        return tuple(int(raw[i:i + 2], 16) for i in (0, 2, 4))
-    except ValueError:
-        return (255, 255, 255)
+    """The color of the filament that lays the most plastic, as RGB. The first one in
+    the slicer's list may not be used at all."""
+    colors = filament_colors(tp)
+    if len(tp.tool):
+        length = np.hypot(tp.x1 - tp.x0, tp.y1 - tp.y0) * tp.width * tp.height
+        used = int(np.argmax(np.bincount(tp.tool, weights=length)))
+        if used < len(colors):
+            return colors[used]
+    return colors[0]
 
 
 def surface_points(tp, layer, step=STEP, first=0):
     """Points on the top and both sides of every line printed from layer first (0: the
     start G-code's prime line too) to the end of layer, with Z from the nozzle's plane at
-    that layer: (points, normals, feature index)."""
+    that layer once it is done (Toolpath.nozzle_z): (points, normals, feature index)."""
     t = tp.select((tp.layer >= first) & (tp.layer <= layer))
-    z_nozzle = tp.layer_z[layer]
+    z_nozzle = tp.nozzle_z(layer)
     seg = np.hypot(t.x1 - t.x0, t.y1 - t.y0)
     n = np.maximum(1, np.ceil(seg / step)).astype(np.int64)
     idx = np.repeat(np.arange(len(seg)), n)

@@ -22,14 +22,15 @@ clock times show in your own time zone.
   planned, there is no such line.
 - **The views,** one at a time in one frame, under the header:
   - **Composite:** the camera's still with the parts seen through their supports, the
-    layer's lines in color, and the printhead outlined in yellow. A part that failed or
-    was skipped is a red ghost. Anything out of place is outlined in red and left as
-    bright as the camera saw it, while the rest of the still is darkened. The camera's
-    own picture and the expected view sit in its top corners.
+    layer's lines in color (in the filament's color once printed), and the printhead
+    outlined in yellow. A part that failed or was skipped is a red ghost. Anything out
+    of place is outlined in red and left as bright as the camera saw it, while the rest
+    of the still is darkened. The camera's own picture and the expected view sit in its
+    top corners.
   - **Camera:** its latest still, one every second or two.
   - **Expected:** the print as its G-code has it, from the camera's place and in the
-    chamber's light, with the supports partly see-through and the outline of what is
-    still to come.
+    chamber's light, with the supports partly see-through, the outline of what is still
+    to come, and the layer's lines as in the composite.
 - **Latest,** at the bottom: the monitor's messages (the same ones it sends to Telegram)
   and the AI review's verdicts, newest first.
 
@@ -55,6 +56,9 @@ clock times show in your own time zone.
 - After a pause, the composite and the expected view wait for the next layer: until
   then the bed is a few millimeters low while the nozzle heats again, and the checks
   wait too.
+- Until a print has a composite of its own (while the printer gets ready, and until the
+  first is drawn), the composite's frame shows the camera's stills, marked "Camera" under
+  the frame.
 - With no picture yet, the frame says why: no camera still yet, the drawing waits for
   printing to start, the checks are off, or they stopped during this print (for example,
   when the printer never gave its file for the print).

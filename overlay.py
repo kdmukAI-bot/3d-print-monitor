@@ -6,7 +6,7 @@
 
 The first is a full-screen view: each part outlined in green with its name from the
 G-code, the layer's lines in color by what they are (--progress: those already printed in
-gray), and the printhead in yellow, with the camera's own picture and the print as the
+the filament's color), and the printhead in yellow, with the camera's own picture and the print as the
 G-code has it as small windows in the top corners. The second is the picture for an alert,
 three panels of the same area: before the problem, after it, and marked. The first two are
 as the camera saw them.
@@ -38,7 +38,7 @@ from job import SUPPORTS, Job, enlarge
 S = 2  # the drawing is done at this many times the still's size
 GREEN, RED, YELLOW = (0, 255, 70), (255, 20, 20), (255, 235, 0)
 GHOST = (255, 70, 60)
-DONE, OTHER = (110, 110, 110), (190, 120, 255)  # lines: finished, and of other features
+OTHER = (190, 120, 255)  # the lines of other features
 LINES = {"Outer wall": (255, 0, 200), "Inner wall": (255, 140, 0), "Sparse infill": (0, 170, 255)}
 GLOW = (95, 200, 255)  # a part seen through its supports
 VEILS = dict(dark=((0, 0, 0), 0.68), light=((255, 255, 255), 0.62))
@@ -86,12 +86,13 @@ def big(mask):
 
 class Overlay:
     def __init__(self, job, progress=False):
-        """progress: draw the current layer's lines in gray once they are printed. That
-        suits several pictures of each layer. With one, the whole layer in color reads
-        better."""
+        """progress: draw the current layer's lines in their filament's color once they
+        are printed. That suits several pictures of each layer. With one, the whole layer
+        in color reads better."""
         self.job, self.cam, self.progress = job, enlarge(job.cam, S), progress
         self.size = self.cam.width, self.cam.height
         self.color = render_layer.filament_color(job.tp)
+        self.colors = render_layer.filament_colors(job.tp)
         self._inside = None, None
 
     def head(self, line, t):
@@ -240,7 +241,9 @@ class Overlay:
             f = float(np.clip((t - reached[i - 1]) / took, 0, 1)) if self.progress else 0.0
             cut = uv[i - 1] + f * (uv[i] - uv[i - 1])
             if f > 0:
-                d.line((*uv[i - 1], *cut), fill=DONE, width=width)
+                tool = int(m[i, 7])
+                done = self.colors[tool] if tool < len(self.colors) else self.color
+                d.line((*uv[i - 1], *cut), fill=done, width=width)
             if f < 1:
                 todo.append(((*cut, *uv[i]), LINES.get(names[int(m[i, 5])], OTHER)))
         for at, color in todo:
@@ -442,7 +445,7 @@ def main():
     ap.add_argument("--xray", action="store_true",
                     help="see through the supports, to the parts that they hide")
     ap.add_argument("--progress", action="store_true",
-                    help="draw the layer's lines that are already printed in gray")
+                    help="draw the layer's lines that are already printed in the filament's color")
     ap.add_argument("-o", "--out", default="view.jpg")
     args = ap.parse_args()
     job = Job(toolpath.read_text(args.gcode), Camera.load(args.camera))

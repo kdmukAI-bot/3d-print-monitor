@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 
-from toolpath import LABEL_START, LABEL_STOP, WORD
+from toolpath import CHANGE, LABEL_START, LABEL_STOP, TOOL, WORD
 
 DT = 0.01  # s between samples along the path
 CORNER = 9.0  # mm/s: the speed change allowed at a corner (the P1S's jerk setting)
@@ -20,16 +20,19 @@ CHORD = 1.0  # longest chord, in mm, when an arc is split
 class Moves:
     """layers: {layer: array of the points the nozzle passes, in order}, with the columns
     X, Y, speed (mm/s), acceleration (mm/s2), wait before the move (s), feature (an index
-    into features, or -1 for a travel), and object (a label ID, or -1)."""
+    into features, or -1 for a travel), object (a label ID, or -1), filament (as in
+    toolpath.Toolpath.tool), and whether the move is part of a filament change or of the
+    end, after the last layer's plastic (1 or 0): then the bed is lowered and the toolhead
+    goes to the cutter and the purge chute."""
 
     def __init__(self, text):
         self.features, rows, layer = [], {}, 0
         x = y = 0.0
-        feed, acc, wait, kind, obj = 100.0, 10000.0, 0.0, -1, -1
+        feed, acc, wait, kind, obj, tool, changing = 100.0, 10000.0, 0.0, -1, -1, 0, 0
 
         def add(px, py, lays):
             nonlocal wait
-            rows[layer].append((px, py, feed, acc, wait, lays, obj))
+            rows[layer].append((px, py, feed, acc, wait, lays, obj, tool, changing))
             wait = 0.0
 
         for line in text.splitlines():
@@ -37,7 +40,7 @@ class Moves:
                 c = line[1:].strip()
                 if c.startswith("layer num/total_layer_count:"):
                     layer = int(c.split(":")[1].split("/")[0])
-                    rows[layer] = [(x, y, feed, acc, 0.0, -1, -1)]
+                    rows[layer] = [(x, y, feed, acc, 0.0, -1, -1, tool, changing)]
                 elif c.startswith("FEATURE:"):
                     name = c[8:].strip()
                     if name not in self.features:
@@ -48,9 +51,16 @@ class Moves:
                 elif c.startswith(LABEL_STOP):
                     obj = -1
                 continue
-            if not layer or not line.strip():
+            if not line.strip():
                 continue
             cmd = line.split(None, 1)[0]
+            picked, change = TOOL.fullmatch(cmd), CHANGE.match(line.strip())
+            if picked and int(picked.group(1)) < 255:
+                tool = int(picked.group(1))
+            if change:
+                changing = 1 - int(change.group(1))
+            if not layer:
+                continue
             w = dict(WORD.findall(line.split(";", 1)[0][len(cmd):]))
             if cmd == "M204" and "S" in w:
                 acc = float(w["S"])
@@ -81,11 +91,16 @@ class Moves:
                     add(cx + r * math.cos(a), cy + r * math.sin(a), lays)
             add(nx, ny, lays)
             x, y = nx, ny
+        if rows:
+            last = rows[max(rows)]
+            laid = [i for i, r in enumerate(last) if r[5] >= 0]
+            for i in range(laid[-1] + 1 if laid else 0, len(last)):
+                last[i] = last[i][:8] + (1,)
         self.layers = dict((k, np.array(v, float)) for k, v in rows.items())
 
     def layer(self, n, skip=()):
         """A layer's points, without the moves of the objects being skipped."""
-        m = self.layers.get(n, np.zeros((0, 7)))
+        m = self.layers.get(n, np.zeros((0, 9)))
         return m[~np.isin(m[:, 6], list(skip))] if skip else m
 
 

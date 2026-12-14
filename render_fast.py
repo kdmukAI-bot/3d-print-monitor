@@ -73,14 +73,15 @@ def make_view(cam, key):
 
 def picture(cam, tp, layer, step=render_layer.STEP, first=0, threads=None, rows=1, now=None):
     """(depth, height, shade) of the lines from layer first to layer, each the frame's
-    size, with the nozzle at layer now (default: at layer)."""
+    size, with the nozzle where it is once layer now (default: layer) is done
+    (Toolpath.nozzle_z)."""
     if LIB is None:
         raise RuntimeError(ERROR)
     out = [np.empty((cam.height, cam.width), np.float32) for _ in range(3)]
     a, b = np.searchsorted(tp.layer, (first, layer + 1))
     col = [np.ascontiguousarray(getattr(tp, n), np.float32)
            for n in ("x0", "y0", "x1", "y1", "z", "width", "height")]
-    LIB.render(C.byref(view(cam)), a, b, *col, float(tp.layer_z[now or layer]), step, rows,
+    LIB.render(C.byref(view(cam)), a, b, *col, float(tp.nozzle_z(now or layer)), step, rows,
                threads or THREADS, *out)
     return out
 

@@ -53,8 +53,8 @@ class Job:
         return math.hypot(x - self.cam.x, y - self.cam.y)
 
     def height(self, layer):
-        """The nozzle's height above the plate at a layer, mm."""
-        return float(self.tp.layer_z[layer])
+        """The nozzle's height above the plate once a layer is done, mm."""
+        return float(self.tp.nozzle_z(layer))
 
     def scene(self, layer, scale=1, bare=False):
         """{part: (pixels it covers, its outline's xs, ys, and outward normals)} once a

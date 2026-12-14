@@ -3,7 +3,9 @@
 
 They rest on the bed being where the layer says it is. It isn't during a pause or while
 the nozzle heats again after one, nor once the last layer is done, so a still is judged
-only while the stage is "printing", and after a pause only from the next layer on.
+only while the stage is "printing", and after a pause only from the next layer on. Nor is
+it during a filament change, when the printer lowers the bed and still reports the stage
+as "printing": a still isn't judged while the toolhead is away from the layer's moves.
 """
 from dataclasses import dataclass, field
 
@@ -50,9 +52,12 @@ class Checks:
         self.known = np.zeros(self.finder.shape, bool)  # where something was reported
 
     def toolhead(self, image, layer, skip=()):
-        """Pixels that the toolhead may cover in a still."""
-        m = self.path.mask(image, self.path.of_layer(layer, skip), image.size)
-        return compare.toolhead_mask(self.lib, self.job.tp, layer, image) if m is None else m
+        """Pixels that the toolhead may cover in a still, or None while it is away from
+        the layer's moves, as during a filament change."""
+        stretches = self.path.of_layer(layer, skip)
+        if stretches is None:  # no moves to go by
+            return compare.toolhead_mask(self.lib, self.job.tp, layer, image)
+        return self.path.mask(image, stretches, image.size)
 
     def add(self, image, time, layer, status, stage, skip=()):
         """Take in a still: a Look, or None if it can't be judged. layer, status, and
@@ -71,6 +76,8 @@ class Checks:
         done, skip = layer - 1, [i for i in skip if i in self.job.names]
         skipped = frozenset(self.job.names[i] for i in skip)
         hidden = self.toolhead(image, layer, skip)
+        if hidden is None:  # the toolhead is away, and the bed may be lowered
+            return None
         scores = part_check.score(self.job, done, image, hidden)
         failed = self.parts.add(scores, skipped)
         gone = frozenset(self.parts.failed) | skipped

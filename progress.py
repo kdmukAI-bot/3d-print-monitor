@@ -41,6 +41,8 @@ class Timeline:
 class Progress:
     def __init__(self, lib, path):
         self.lib, self.stills = lib, []  # (clock, layer, score of each library still)
+        self.began = {}  # layer: the clock at its first still
+        self.last = None  # the last answer: (layer, skip, moment, clock)
         self.timeline = lru_cache(2)(lambda layer, skip: Timeline(path, layer, skip))
         self.tree = toolhead.cKDTree(lib.pos)
 
@@ -48,15 +50,24 @@ class Progress:
         """Take in a still: (the moment on the timeline, the timeline)."""
         self.stills = [s for s in self.stills if clock - s[0] <= SPAN]
         self.stills.append((clock, layer, self.lib.scores(image).astype(np.float32)))
+        self.began = dict((k, c) for k, c in self.began.items() if k >= layer - 1)
+        self.began.setdefault(layer, clock)
         line = self.timeline(layer, frozenset(skip))
         idx, n = self.tree.query(line.xy)[1], round(0.15 / moves.DT)
         match = [np.convolve(s[idx], np.ones(n) / n, "same") for _, _, s in self.stills]
-        first = min(c for c, k, _ in self.stills if k == layer)
-        mid = line.starts.get(layer, 0.0) + clock - first
+        # Where the printer should be: on from the last answer, on the same layer, or else
+        # from the layer's first still. A long gap since the last still was a pause.
+        if self.last and self.last[:2] == (layer, frozenset(skip)):
+            gap = clock - self.last[3]
+            mid = self.last[2] + (gap if gap <= SPAN else 0.0)
+        else:
+            mid = line.starts.get(layer, 0.0) + clock - self.began[layer]
         grid = np.arange(max(0, int((mid - SLACK) / moves.DT)),
                          min(len(idx), int((mid + SLACK) / moves.DT)), 2)
         if not len(grid):
-            return min(mid, (len(idx) - 1) * moves.DT), line
+            t = min(mid, (len(idx) - 1) * moves.DT)
+            self.last = layer, frozenset(skip), t, clock
+            return t, line
         best, t = -np.inf, mid
         for rate in RATES:
             total = np.zeros(len(grid))
@@ -65,7 +76,9 @@ class Progress:
                 total += np.where(j >= 0, m[np.clip(j, 0, len(m) - 1)], 0.0)
             if total.max() > best:
                 best, t = total.max(), grid[int(total.argmax())] * moves.DT
-        return self.refine(line, t), line
+        t = self.refine(line, t)
+        self.last = layer, frozenset(skip), t, clock
+        return t, line
 
     def refine(self, line, t):
         """The moment near t whose place best matches the last still alone."""
