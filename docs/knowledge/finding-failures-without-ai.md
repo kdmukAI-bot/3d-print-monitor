@@ -23,6 +23,19 @@ while the nozzle heats again, or after the last layer, while the bed drops. Both
 false failures of parts that were standing. Judge only while the stage is "printing", and
 after a pause wait for the next layer to start.
 
+The stage isn't enough on its own. During a filament change the printer lowers the bed
+until the nozzle is 3 mm above the tallest layer so far (2.6 mm lower than while printing,
+in the prints measured) and sends the toolhead to the cutter and the purge chute, for a minute or more,
+and the stage stays "printing" throughout. The change's moves are in the G-code, between
+`M620 S<n>A` and `M621 S<n>A`, so skip a still while the toolhead is on them or away from
+the layer's other moves. The same holds for the end routine after the last layer's
+plastic, which the G-code doesn't mark that way.
+
+A print sliced by object moves the bed the other way: after one object's last layer, the
+next layer is the next object's first, near the plate again. Placing the nozzle at the
+finished layer's height is then off by the whole first object's height for that layer.
+Use the next layer's height when it is lower.
+
 ### Rule: leave skipped objects out of everything
 
 A skipped object is no longer expected in the picture, and its moves no longer take time.
