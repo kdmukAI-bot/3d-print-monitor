@@ -207,6 +207,14 @@ On the printer fitted here, three stills retaken at grid points after the blur s
 matched their own grid points (scores 0.997 to 0.999), and in all 43 stills of a 4.4 hour
 print the toolhead was placed within 2.2 mm of the layer it was printing.
 
+![A still marked with what the toolhead covers in magenta, and with its outline in yellow](images/toolhead-mask-and-outline.jpg)
+
+*A still from the column print, marked two ways. Magenta: what the toolhead and gantry
+cover at the grid point the still matched (X 127, Y 114.3). This is the mask for a
+toolhead at rest (`--reach 0`), without the reach for blur described below. Yellow: the
+toolhead's shape, drawn through the camera's model at the same grid point. The
+[live page](live-page.md) draws this outline too, on the G-code's path.*
+
 ## The empty plate's library
 
 The check for filament out of place learns what the empty plate looks like during the

@@ -28,6 +28,19 @@ picture, and it can pause the print.
 - **Calibration, once per printer.** For the drawing to land on the real print, the
   camera's model is fitted to your own printer from a calibration print. The checks and
   the live page need it; the AI review alone doesn't.
+- **Where the toolhead is.** The toolhead and its gantry hide part of the camera's view,
+  and the printer doesn't report where they are at the moment of a still. The
+  calibration also takes a still of them at every quarter inch of the printable area. The
+  checks compare each still with those to find the toolhead, and they skip what it hides
+  ([how](docs/calibration.md#the-toolhead-library)).
+
+![A figure partway through printing: the camera's still, and the live page's composite of it](docs/images/composite-closeup.jpg)
+
+*Layer 450 of a 602-layer print, close up: the camera's still, and the same still as the
+[live page](docs/live-page.md) draws it. Green: the figure's outline, where the G-code
+puts it. White: the edges of the supports. Where supports stand in front of the figure,
+the composite draws the figure from the G-code, as if seen through them. The layer being
+printed is in color, and the printhead is outlined in yellow.*
 
 ## What's in it
 
