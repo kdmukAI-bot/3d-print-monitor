@@ -5,6 +5,9 @@ page's views need it (composite.py); the checks still use render_layer's own.
 
 It is built with gcc the first time it is imported, and again when render_fast.c changes.
 Without gcc, or if the build fails, ERROR says why and picture() can't be used.
+
+It is built for this computer's own CPU. RENDER_FAST_MARCH, in the environment, names
+another for gcc's -march; empty, it builds for any CPU of the kind (the Dockerfile does).
 """
 import ctypes as C
 import os
@@ -33,8 +36,10 @@ def library():
     src, out = HERE / "render_fast.c", HERE / "build" / "render_fast.so"
     if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
         out.parent.mkdir(exist_ok=True)
-        subprocess.run(["gcc", "-O3", "-march=native", "-ffast-math", "-fno-finite-math-only",
-                        "-fopenmp", "-shared", "-fPIC", str(src), "-o", f"{out}.new", "-lm"],
+        march = os.environ.get("RENDER_FAST_MARCH", "native")
+        subprocess.run(["gcc", "-O3", *([f"-march={march}"] if march else []), "-ffast-math",
+                        "-fno-finite-math-only", "-fopenmp", "-shared", "-fPIC", str(src),
+                        "-o", f"{out}.new", "-lm"],
                        check=True, capture_output=True)
         os.replace(f"{out}.new", out)  # a running program keeps the old one
     lib = C.CDLL(str(out))

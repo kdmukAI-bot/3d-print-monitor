@@ -13,3 +13,6 @@ __pycache__/
 
 # The C renderer, built on first use (render_fast.py)
 /build/
+
+# The container's settings, with the AI agent's token (docs/docker.md)
+/.env

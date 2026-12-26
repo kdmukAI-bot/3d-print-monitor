@@ -1,0 +1,28 @@
+# The monitor in a container: see docs/docker.md.
+services:
+  monitor:
+    image: ghcr.io/kdmukai-bot/3d-print-monitor:latest
+    build: .
+    command: ["monitor.py", "--no-ai"]
+
+    # For the AI review, use these in place of the three lines above, and put
+    # CLAUDE_CODE_OAUTH_TOKEN=... in a file named .env beside this one.
+    # image: 3d-print-monitor:with-claude
+    # build: {context: ., target: with-claude}
+    # command: ["monitor.py", "--every", "180", "--pause-after", "2"]
+
+    # Your own user and group (id -u, id -g), so that it can read the access code's file.
+    user: "1000:1000"
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      TZ: ${TZ:-Etc/UTC}  # for the log's times, such as America/Denver
+    volumes:
+      - ~/.config/3d-print-monitor:/home/monitor/.config/3d-print-monitor
+      - ~/.local/share/3d-print-monitor:/home/monitor/.local/share/3d-print-monitor
+      - ~/.cache/3d-print-monitor:/home/monitor/.cache/3d-print-monitor
+    ports:
+      # The live page, on this computer only. It has no password: to reach it from others,
+      # put an address in place of 127.0.0.1 that only you can reach.
+      - "127.0.0.1:8765:8765"
+    init: true
+    restart: unless-stopped

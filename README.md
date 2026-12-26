@@ -103,6 +103,8 @@ systemctl --user daemon-reload && systemctl --user enable --now 3d-print-monitor
 loginctl enable-linger "$USER"   # start at boot without a login
 ```
 
+To run it in a container instead of installing it, see [docs/docker.md](docs/docker.md).
+
 The P1S's camera serves two programs at once, and the monitor needs one of the two while
 a print runs. A program that keeps it open all day, as Home Assistant's Bambu Lab
 integration does, is best turned off there (its "Camera" switch).
