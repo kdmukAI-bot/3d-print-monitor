@@ -1,0 +1,9 @@
+# Only what the image needs
+*
+!*.py
+!*.c
+!*.html
+!requirements.txt
+!LICENSE
+!cameras
+!certs
