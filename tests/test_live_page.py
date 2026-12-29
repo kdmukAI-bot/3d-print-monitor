@@ -6,6 +6,7 @@ and the drawing itself on the made-up print of test_checks.py. Run with
 import json
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -39,8 +40,11 @@ class PageTest(unittest.TestCase):
         self.printer, self.logged = Printer(), []
         self.page = live_page.Page("127.0.0.1", 0, self.printer, self.logged.append, "/tmp")
         self.t = time.time()
+        self.started = False
 
     def tearDown(self):
+        if self.started:
+            self.page.server.shutdown()
         self.page.server.server_close()
 
     def begin(self):
@@ -150,8 +154,24 @@ class PageTest(unittest.TestCase):
         self.page.checks_stopped(None)  # the next print's checks start
         self.assertIsNone(self.page.status()["why"])
 
+    def test_preparing_a_new_job_does_not_show_the_previous_job(self):
+        self.begin()
+        self.page.look = dict(gone=["tower"], marked=True)
+        self.page.composite = live_page.Picture(b"old", 1, self.t, 6)
+        self.printer.now.update(task="Next print", stage="2", layer=0)
+        status = self.page.status()
+        self.assertEqual(status["task"], "Next print")
+        self.assertIsNone(status["started"])
+        self.assertEqual(status["parts"], [])
+        self.assertFalse(status["out_of_place"])
+        self.assertEqual(status["pictures"]["composite"]["n"], 0)
+        self.assertFalse(status["drawing"])
+
     def test_it_serves_the_page_its_status_and_the_pictures(self):
+        self.printer.now.update(stage="2", bed=48.0, bed_target=60.0,
+                                ams=[dict(id=0, humidity=25.0)])
         self.page.start()
+        self.started = True
         url = f"http://127.0.0.1:{self.page.server.server_address[1]}"
         self.assertIn(b"<html", urllib.request.urlopen(url + "/").read())
         self.assertFalse(self.page.watching)
@@ -160,12 +180,15 @@ class PageTest(unittest.TestCase):
         status = json.loads(urllib.request.urlopen(url + "/status").read())
         self.assertTrue(self.page.watching)
         self.assertEqual(status["printer"]["layer"], 6)
+        self.assertEqual((status["printer"]["stage"], status["printer"]["bed"],
+                          status["printer"]["ams"][0]["humidity"]), ("2", 48.0, 25.0))
         self.assertEqual(status["pictures"]["composite"]["n"], 0)
         self.begin()
         self.still(0)
         self.assertEqual(urllib.request.urlopen(url + "/camera.jpg").read(), b"still 0")
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(url + "/composite.jpg")
+        error.exception.close()
         self.page.event("Paused the P1S.")
         status = json.loads(urllib.request.urlopen(url + "/status").read())
         self.assertEqual(status["events"][0]["text"], "Paused the P1S.")
@@ -201,6 +224,52 @@ class LinkTest(unittest.TestCase):
         sent = json.loads(urlopen.call_args.args[0].data)["text"]
         self.assertEqual(sent, "Watching a print. Live view: http://printer-pc:8765/")
         self.m.PAGE.event.assert_called_once_with("Watching a print.")
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is needed to test the page's JavaScript")
+class PageScriptTest(unittest.TestCase):
+    def test_stage_and_sensor_display(self):
+        source = (ROOT / "live_page.html").read_text(encoding="utf-8")
+        script = source.split("<script>", 1)[1].split("// The carousel", 1)[0]
+        setup = """
+const elements = {};
+function element() {
+  return { textContent: "", style: {}, hidden: false,
+           replaceChildren() { this.textContent = ""; },
+           append(...items) { this.textContent += items.filter(x => typeof x === "string").join(""); },
+           setAttribute() {} };
+}
+const document = {
+  querySelector(s) { return elements[s] ||= element(); },
+  createElement() { return element(); }
+};
+"""
+        check = """
+const p = {status:"running", stage:"2", bed:48, bed_target:60, nozzle:32, nozzle_target:220,
+  ams:[{id:0, temperature:27, humidity_level:4}, {id:1, humidity:35}],
+  filament:{source:"AMS 1, slot 1", material:"PLA", color:"#FF0000", remaining:60},
+  fans:{part:15, auxiliary:0}, speed:2, wifi:"-55dBm"};
+const stages = [stageText(p), stageText({...p, status:"pause", stage:"6"}),
+                stageText({...p, stage:"99"}), stageText({...p, stage:"printing"})];
+readings(p);
+const sensors = elements["#sensors"].textContent, filament = elements["#filament"].textContent;
+const extra = elements["#extra"].textContent;
+readings({ams:[]});
+console.log(JSON.stringify({stages, sensors, filament, extra,
+  cleared:elements["#sensors"].textContent, hidden:elements["#details"].hidden}));
+"""
+        result = subprocess.run(["node", "-e", setup + script + check], check=True,
+                                capture_output=True, text=True, encoding="utf-8")
+        actual = json.loads(result.stdout)
+        self.assertEqual(actual["stages"], ["Heating bed", "Filament runout", "Stage 99", ""])
+        self.assertIn("Bed 48 / 60 °C", actual["sensors"])
+        self.assertIn("humidity level 4/5", actual["sensors"])
+        self.assertIn("35% humidity", actual["sensors"])
+        self.assertIn("PLA", actual["filament"])
+        self.assertIn("about 60% remaining", actual["filament"])
+        self.assertIn("Part fan 100%", actual["extra"])
+        self.assertEqual(actual["cleared"], "")
+        self.assertTrue(actual["hidden"])
 
 
 class DrawingTest(unittest.TestCase):

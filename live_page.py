@@ -323,7 +323,9 @@ class Page:
         """Everything the page shows but the pictures, as a dict for JSON."""
         p = self.printer.state()
         with self.lock:
-            names, why = self.names, self.why
+            new_task = (self.task is not None and p["status"] in ("running", "pause", "prepare", "init")
+                        and p["task"] not in (None, "a print", self.task))
+            names, why = ({} if new_task else self.names), self.why
             if why is None and not self.checks and p["status"] == "running":
                 why = "The views are drawn only with the checks on ([checks] in the settings)."
             if why is None and self.stopped and p["status"] in ("running", "pause"):
@@ -335,16 +337,16 @@ class Page:
                         and self.job is not None and bool(self.stills) and self.stills[-1].printing)
             pictures = {}
             for kind in ("camera", "synthetic", "composite"):
-                pic = getattr(self, kind)
+                pic = None if new_task and kind != "camera" else getattr(self, kind)
                 late = kind != "camera" and printing and (
                     pic is None or cam is None or (pic.layer or 0) < (cam.layer or 0)
                     or cam.time - pic.time > BEHIND)
                 pictures[kind] = (dict(n=pic.n, time=pic.time, layer=pic.layer, late=late) if pic
                                   else dict(n=0, late=late))
-            look = self.look or {}
+            look = {} if new_task else self.look or {}
             gone, skipped = set(look.get("gone") or ()), set(look.get("skipped") or ())
             parts = []
-            for name in self.parts:
+            for name in [] if new_task else self.parts:
                 score = (look.get("scores") or {}).get(name)
                 state = ("skipped" if name in skipped else "failed" if name in gone
                          else "not judged yet" if score is None else "in place")
@@ -352,10 +354,11 @@ class Page:
             return dict(
                 now=time.time(),
                 printer=dict(p, skipped=[names.get(i, str(i)) for i in p["skipped"]] if p["skipped"] else []),
-                task=self.task or p["task"], started=self.started, parts=parts,
+                task=p["task"] if new_task else self.task or p["task"],
+                started=None if new_task else self.started, parts=parts,
                 out_of_place=bool(look.get("marked")), checked=look.get("time"),
                 events=[dict(time=t, text=x) for t, x in reversed(self.events)],
-                pictures=pictures, drawing=self.job is not None and why is None, why=why)
+                pictures=pictures, drawing=not new_task and self.job is not None and why is None, why=why)
 
     def handler(self):
         page = self
