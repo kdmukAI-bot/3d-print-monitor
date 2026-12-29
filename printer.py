@@ -14,9 +14,11 @@ code:
 The printer's certificate must be signed by Bambu Lab and made out to the serial number in
 the settings, so the access code goes to no other device.
 """
+import copy
 import ftplib
 import io
 import json
+import math
 import re
 import socket
 import ssl
@@ -43,6 +45,98 @@ PORTS = dict(reports=8883, camera=6000, files=990)
 SIGNED = 0x20000000, 0x10  # bits of "fun" and "flag3": commands must be signed
 INFO = 4  # a health message's lowest severity: for information only
 BIGGEST = 4 << 20  # bytes: more than any still
+
+
+def merge_ams(old, update):
+    """Merge partial AMS reports, including the lists keyed by unit and tray ID."""
+    if not isinstance(update, dict):
+        return update
+    result = dict(old) if isinstance(old, dict) else {}
+    for key, value in update.items():
+        if key in ("ams", "tray") and isinstance(value, list):
+            if not value:
+                result[key] = []
+                continue
+            items = {str(item["id"]): item for item in (result.get(key) or [])
+                     if isinstance(item, dict) and "id" in item}
+            for item in value:
+                if isinstance(item, dict) and "id" in item:
+                    ident = str(item["id"])
+                    items[ident] = merge_ams(items.get(ident, {}), item)
+            result[key] = list(items.values())
+        elif isinstance(value, dict):
+            result[key] = merge_ams(result.get(key), value)
+        else:
+            result[key] = value
+    # Presence bits are authoritative even when the update omits the removed unit/tray.
+    if "ams_exist_bits" in update and isinstance(result.get("ams"), list):
+        try:
+            mask = int(str(update["ams_exist_bits"]), 16)
+        except (TypeError, ValueError):
+            pass
+        else:
+            result["ams"] = [item for item in result["ams"] if str(item.get("id", "")).isdigit()
+                             and mask & (1 << int(item["id"]))]
+    if "tray_exist_bits" in update and isinstance(result.get("ams"), list):
+        try:
+            mask = int(str(update["tray_exist_bits"]), 16)
+        except (TypeError, ValueError):
+            pass
+        else:
+            for unit in result["ams"]:
+                if str(unit.get("id", "")).isdigit() and isinstance(unit.get("tray"), list):
+                    unit["tray"] = [tray for tray in unit["tray"]
+                                    if str(tray.get("id", "")).isdigit()
+                                    and mask & (1 << (4 * int(unit["id"]) + int(tray["id"])))]
+    return result
+
+
+def number(value, low=None, high=None):
+    """A finite reported number in range, or None when unavailable."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) and (low is None or n >= low) and (high is None or n <= high) else None
+
+
+def ams_details(s):
+    """Connected AMS readings and the loaded filament, when reported."""
+    ams = s.get("ams") if isinstance(s.get("ams"), dict) else {}
+    units = []
+    for unit in ams.get("ams") or []:
+        if not isinstance(unit, dict) or not str(unit.get("id", "")).isdigit():
+            continue
+        humidity = number(unit.get("humidity_raw"), 0, 100)
+        level = number(unit.get("humidity"), 1, 5)
+        if level is not None and not level.is_integer():
+            level = None
+        units.append(dict(id=int(unit["id"]), temperature=number(unit.get("temp"), 0),
+                          humidity=humidity, humidity_level=level if humidity is None else None))
+    active = number(ams.get("tray_now"), 0, 254)
+    filament = None
+    if active is not None and active.is_integer():
+        active = int(active)
+        if active == 254:
+            tray, label = s.get("vt_tray") or {}, "External spool"
+        elif active < 16:
+            unit_id, tray_id = divmod(active, 4)
+            unit = next((u for u in ams.get("ams") or [] if isinstance(u, dict)
+                         and str(u.get("id")) == str(unit_id)), {})
+            tray = next((t for t in unit.get("tray") or [] if isinstance(t, dict)
+                         and str(t.get("id")) == str(tray_id)), {})
+            label = f"AMS {unit_id + 1}, slot {tray_id + 1}"
+        else:
+            tray, label = None, None
+        if isinstance(tray, dict) and (active == 254 or unit):
+            color = tray.get("tray_color")
+            color = f"#{color[:6]}" if isinstance(color, str) and re.fullmatch(
+                r"[0-9a-fA-F]{6}([0-9a-fA-F]{2})?", color) else None
+            # Some printers report zero when tracking is disabled.
+            remain = number(tray.get("remain"), 1, 100)
+            filament = dict(source=label, material=tray.get("tray_type") or None,
+                            color=color, remaining=remain)
+    return units, filament
 
 
 class Refused(OSError):
@@ -189,7 +283,9 @@ class Reports(Service):
             if p.get("command") == "push_status":
                 if p.get("print_error") and p["print_error"] != self.state.get("print_error"):
                     self.state["error_since"] = time.monotonic()
-                self.state.update(p)
+                for key, value in p.items():
+                    self.state[key] = merge_ams(self.state.get(key), value) \
+                        if key in ("ams", "vt_tray") else value
                 if "gcode_state" in self.state:
                     self.up.set()
             elif "result" in p:
@@ -334,7 +430,7 @@ class Printer:
         s = {}
         if link:
             with link.lock:
-                s = dict(link.state)
+                s = copy.deepcopy(link.state)
         status = s.get("gcode_state", "").lower() or None
         stage = s.get("stg_cur")
         if stage in (-1, 255) or status in ("idle", "failed"):
@@ -346,6 +442,7 @@ class Printer:
         health = [f"{h['attr']:08X}{h['code']:08X}" for h in s.get("hms") or []
                   if h["code"] >> 16 < INFO]
         fun = s.get("fun")
+        ams, filament = ams_details(s)
         return dict(
             status=status, stage=stage, layer=s.get("layer_num"), layers=s.get("total_layer_num"),
             task=s.get("subtask_name") or Path(s.get("gcode_file") or "a print").name,
@@ -353,7 +450,14 @@ class Printer:
             error=f"{code[:4]}-{code[4:]}" if s.get("print_error") and lasted else "",
             health=", ".join("-".join(re.findall("....", h)) for h in health),
             signed=bool(int(fun, 16) & SIGNED[0] if fun else (s.get("flag3") or 0) & SIGNED[1]),
-            percent=s.get("mc_percent"), remaining=s.get("mc_remaining_time"))
+            percent=s.get("mc_percent"), remaining=s.get("mc_remaining_time"),
+            bed=number(s.get("bed_temper"), 0), bed_target=number(s.get("bed_target_temper"), 0),
+            nozzle=number(s.get("nozzle_temper"), 0), nozzle_target=number(s.get("nozzle_target_temper"), 0),
+            ams=ams, filament=filament,
+            fans=dict(part=number(s.get("cooling_fan_speed"), 0, 15),
+                      auxiliary=number(s.get("big_fan1_speed"), 0, 15),
+                      chamber=number(s.get("big_fan2_speed"), 0, 15)),
+            speed=number(s.get("spd_lvl"), 1, 4), wifi=s.get("wifi_signal") or None)
 
     def still(self):
         """The camera's latest still (a JPEG), or None if there is no fresh one."""

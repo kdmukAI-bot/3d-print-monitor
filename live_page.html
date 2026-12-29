@@ -14,6 +14,10 @@
   h1 { margin: 0; font-size: 20px; font-weight: 650; overflow-wrap: anywhere; }
   .line { margin-top: 4px; color: var(--dim); }
   .line b { color: var(--text); font-weight: 600; }
+  #sensors, #filament, #details { font-variant-numeric: tabular-nums; }
+  #details summary { cursor: pointer; }
+  .swatch { display: inline-block; width: 0.8em; height: 0.8em; margin: 0 0.3em;
+            border: 1px solid var(--dim); border-radius: 50%; }
   #lost { display: none; margin: 10px 18px 0; padding: 8px 12px; border-radius: 6px;
           background: #3a1715; color: #ffd2cd; }
   main { display: flex; flex-direction: column; gap: 14px; padding: 14px 18px 24px; }
@@ -90,6 +94,11 @@
   <div class="line" id="state">Connecting to the monitor</div>
   <div class="line" id="timing"></div>
   <div class="line" id="problems"></div>
+  <div class="line" id="sensors"></div>
+  <div class="line" id="filament"></div>
+  <details class="line" id="details" hidden><summary>More printer details</summary>
+    <div id="extra"></div>
+  </details>
 </header>
 <div id="lost">Lost the connection to the monitor. Trying again.</div>
 <main>
@@ -133,7 +142,27 @@
 <script>
 "use strict";
 const KINDS = ["composite", "camera", "synthetic"];
-const STATES = { running: "Printing", pause: "Paused", finish: "Finished", failed: "Failed", idle: "Idle" };
+const STATES = { running: "Printing", prepare: "Preparing", init: "Preparing",
+                 pause: "Paused", finish: "Finished", failed: "Failed", idle: "Idle" };
+// stg_cur, as reported by Bambu printers; unknown values remain visible as numbers.
+const STAGES = {
+  1: "Auto bed levelling", 2: "Heating bed", 3: "Vibration calibration",
+  4: "Changing filament", 5: "Paused", 6: "Filament runout", 7: "Heating nozzle",
+  8: "Calibrating extrusion", 9: "Scanning bed", 10: "Inspecting first layer",
+  11: "Identifying build plate", 12: "Calibrating lidar", 13: "Homing toolhead",
+  14: "Cleaning nozzle", 15: "Checking nozzle temperature", 16: "Paused by user",
+  17: "Toolhead cover off", 18: "Calibrating lidar", 19: "Calibrating flow",
+  20: "Nozzle temperature malfunction", 21: "Bed temperature malfunction",
+  22: "Unloading filament", 23: "Skipped step", 24: "Loading filament",
+  25: "Calibrating motor noise", 26: "AMS disconnected", 27: "Heatbreak fan slow",
+  28: "Chamber temperature error", 29: "Cooling chamber", 30: "Paused by G-code",
+  32: "Filament on nozzle", 33: "Cutter error", 34: "First layer error", 35: "Nozzle clog",
+  40: "High-temperature bed levelling", 47: "Bed levelling, phase 1",
+  48: "Bed levelling, phase 2", 49: "Heating chamber", 50: "Cooling bed",
+  51: "Printing calibration lines", 52: "Checking material", 54: "Waiting for bed temperature",
+  64: "Preparing hotend", 69: "Cooling nozzle", 76: "Preparing extrusion", 77: "Preparing AMS"
+};
+const SPEEDS = { 1: "Silent", 2: "Standard", 3: "Sport", 4: "Ludicrous" };
 const GRACE = 2000;  // ms an image must be out of date before its spinner shows
 const KEPT = "live-page-view";  // the browser's memory of the view last shown
 let status = null, polledAt = 0, timer = null, failing = 0;
@@ -172,6 +201,55 @@ function list(el, items) {
     li.append(words);
     return li;
   }));
+}
+
+function stageText(p) {
+  if (p.status === null || p.stage == null || p.stage === "printing" || p.stage === "idle") return "";
+  return STAGES[p.stage] || `Stage ${p.stage}`;
+}
+
+function temperatures(name, actual, target) {
+  if (actual == null && target == null) return "";
+  const value = n => n == null ? "—" : Math.round(n);
+  return `${name} ${value(actual)} / ${value(target)} °C`;
+}
+
+function readings(p) {
+  const items = [temperatures("Bed", p.bed, p.bed_target),
+                 temperatures("Nozzle", p.nozzle, p.nozzle_target)].filter(Boolean);
+  for (const a of p.ams || []) {
+    const values = [];
+    if (a.temperature != null) values.push(`${Math.round(a.temperature)} °C`);
+    if (a.humidity != null) values.push(`${Math.round(a.humidity)}% humidity`);
+    else if (a.humidity_level != null) values.push(`humidity level ${a.humidity_level}/5`);
+    if (values.length) items.push(`AMS ${a.id + 1}: ${values.join(", ")}`);
+  }
+  text($("#sensors"), items.join(" · "));
+
+  const line = $("#filament"), f = p.filament;
+  line.replaceChildren();
+  if (f) {
+    line.append(`Filament: ${f.source}`);
+    if (f.material) line.append(` · ${f.material}`);
+    if (f.color) {
+      const swatch = document.createElement("span");
+      swatch.className = "swatch";
+      swatch.style.backgroundColor = f.color;
+      swatch.setAttribute("aria-label", `Color ${f.color}`);
+      line.append(" · ", swatch, f.color);
+    }
+    if (f.remaining != null) line.append(` · about ${Math.round(f.remaining)}% remaining`);
+  }
+
+  const extra = [], fans = p.fans || {};
+  for (const [key, name] of [["part", "Part fan"], ["auxiliary", "Auxiliary fan"],
+                              ["chamber", "Chamber fan"]]) {
+    if (fans[key] != null) extra.push(`${name} ${Math.round(100 * fans[key] / 15)}%`);
+  }
+  if (SPEEDS[p.speed]) extra.push(`Speed ${SPEEDS[p.speed]}`);
+  if (p.wifi) extra.push(`Wi-Fi ${p.wifi}`);
+  $("#details").hidden = !extra.length;
+  text($("#extra"), extra.join(" · "));
 }
 
 // The carousel: one view at a time, the others beside it, cycling in either direction.
@@ -326,8 +404,10 @@ function render() {
   const s = status, p = s.printer;
   text($("#task"), s.task || "3D print monitor");
   let state = p.status === null ? "Printer not reachable" : (STATES[p.status] || p.status);
-  if (p.status === "running" && p.stage !== "printing") state = "Getting ready";
+  if (p.status === "running" && p.stage !== "printing") state = "Running";
   const parts = [state];
+  const stage = stageText(p);
+  if (stage) parts.push(stage);
   if (p.layer !== null && p.layers) parts.push(`Layer ${p.layer} of ${p.layers}`);
   if (p.percent !== null && p.percent !== undefined) parts.push(`${p.percent}%`);
   text($("#state"), parts.join(" · "));
@@ -337,6 +417,7 @@ function render() {
     timing.push(`about ${span(p.remaining)} left, done around ${clock(s.now + 60 * p.remaining)}`);
   }
   text($("#timing"), timing.join(" · "));
+  readings(p);
   document.title = s.task ? `${s.task} · ${state}` : "3D print monitor";
 
   // Until the print has a composite of its own (while the printer gets ready, and until

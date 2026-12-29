@@ -16,6 +16,13 @@ clock times show in your own time zone.
 
 - **The header:** the job's name; the printer's state, layer, and percent done; and when
   the print started, with the printer's own estimate of the time left and the finish.
+  During preparation and later filament changes it also names the current stage, such as
+  heating the bed, homing, or levelling. An unfamiliar stage is shown by number.
+  Bed and nozzle temperatures show the current and target values; connected AMS units
+  show their temperature and humidity when reported. Humidity is a percentage if the
+  printer reports one, otherwise the original AMS's 1–5 index (5 is driest). The loaded
+  filament's source, type, color, and approximate remaining percentage appear when known.
+  “More printer details” holds the reported fan speeds, speed mode, and Wi-Fi signal.
   When something has gone wrong, a red line under them says what: a part that failed
   (and whether it was skipped), something out of place, or a printer error. A part
   skipped from the printer's screen is listed there too. While the print goes as
@@ -133,6 +140,10 @@ picture that sets the still beside the fit.
   and on some stills it is off.
 - The lights are fitted to one chamber. A changed light or a very different filament
   color makes the expected view look less like the camera's still.
+- The printer, AMS model, and firmware decide which readings are available. The P1S has
+  no chamber-temperature sensor. A missing reading is not zero; filament remaining is
+  only an estimate and is hidden when unavailable or ambiguous. Stage names and AMS
+  fields follow community-documented MQTT reports and may change with firmware.
 - No password, as above.
 
 How it works inside, and the traps found building it:

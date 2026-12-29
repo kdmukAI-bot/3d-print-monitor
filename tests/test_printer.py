@@ -44,6 +44,64 @@ def until(test, seconds=5):
     return test()
 
 
+class ReportDetailsTest(unittest.TestCase):
+    def setUp(self):
+        self.printer = printer.Printer("printer", "serial", "code")
+        self.reports = printer.Reports(self.printer)
+        self.printer.connected = lambda: self.reports if self.reports.up.is_set() else None
+
+    def report(self, **fields):
+        self.reports.take(dict(print=dict(command="push_status", **fields)))
+
+    def test_partial_ams_updates_preserve_other_units_and_trays(self):
+        self.report(gcode_state="RUNNING", stg_cur=2, bed_temper=48, bed_target_temper=60,
+                    nozzle_temper=23, nozzle_target_temper=0, ams=dict(
+                        ams_exist_bits="3", tray_exist_bits="13", tray_now="0", ams=[
+                            dict(id="0", humidity="4", temp="27.2", tray=[
+                                dict(id="0", tray_type="PLA", tray_color="FF0000FF", remain=65),
+                                dict(id="1", tray_type="PETG")]),
+                            dict(id="1", humidity_raw="32", temp="24", tray=[dict(id="0")])]))
+        self.report(ams=dict(ams=[dict(id="0", temp="28", tray=[dict(id="0", remain=60)])]))
+        s = self.printer.state()
+        self.assertEqual((s["stage"], s["bed"], s["bed_target"], s["nozzle_target"]),
+                         ("2", 48, 60, 0))
+        self.assertEqual(s["ams"], [dict(id=0, temperature=28, humidity=None, humidity_level=4),
+                                    dict(id=1, temperature=24, humidity=32, humidity_level=None)])
+        self.assertEqual(s["filament"], dict(source="AMS 1, slot 1", material="PLA",
+                                             color="#FF0000", remaining=60))
+        self.report(ams=dict(tray_now="1"))
+        self.assertEqual(self.printer.state()["filament"]["material"], "PETG")
+        self.report(ams=dict(tray_exist_bits="11"))
+        self.report(ams=dict(tray_exist_bits="13", tray_now="1"))
+        self.assertIsNone(self.printer.state()["filament"]["material"])
+        self.report(ams=dict(ams_exist_bits="1"))
+        self.assertEqual(len(self.printer.state()["ams"]), 1)
+
+    def test_unavailable_values_external_spool_and_disconnect(self):
+        self.report(gcode_state="PAUSE", stg_cur=6, bed_temper=None, nozzle_temper="invalid",
+                    cooling_fan_speed="0", big_fan1_speed="15", wifi_signal="-55dBm",
+                    ams=dict(tray_now="254", ams=[dict(id="0", temp="-1", humidity="0",
+                                                       humidity_raw="-1")]),
+                    vt_tray=dict(tray_type="PETG", tray_color="invalid", remain=-1))
+        s = self.printer.state()
+        self.assertIsNone(s["bed"])
+        self.assertIsNone(s["nozzle"])
+        self.assertEqual(s["fans"]["part"], 0)
+        self.assertEqual(s["fans"]["auxiliary"], 15)
+        self.assertEqual(s["filament"], dict(source="External spool", material="PETG",
+                                             color=None, remaining=None))
+        self.assertEqual(s["ams"][0]["humidity_level"], None)
+        self.report(ams=dict(tray_now="255", ams=[]))
+        self.assertIsNone(self.printer.state()["filament"])
+        self.assertEqual(self.printer.state()["ams"], [])
+        self.reports.lost()
+        s = self.printer.state()
+        self.assertIsNone(s["status"])
+        self.assertIsNone(s["bed_target"])
+        self.assertEqual(s["ams"], [])
+        self.assertIsNone(s["filament"])
+
+
 class PrinterTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -87,6 +145,15 @@ class PrinterTest(unittest.TestCase):
         self.assertTrue(until(lambda: self.printer.state()["layer"] == 8))
         s = self.printer.state()
         self.assertEqual((s["status"], s["layers"], s["skipped"]), ("running", 120, [12]))
+
+    def test_ams_partial_updates_over_mqtt(self):
+        self.there.state["ams"] = dict(tray_now="0", ams=[
+            dict(id="0", temp="25", humidity="4", tray=[dict(id="0", tray_type="PLA")])])
+        self.assertEqual(self.printer.state()["filament"]["material"], "PLA")
+        self.there.tell(dict(print=dict(command="push_status",
+                                        ams=dict(ams=[dict(id="0", temp="26")]))))
+        self.assertTrue(until(lambda: self.printer.state()["ams"][0]["temperature"] == 26))
+        self.assertEqual(self.printer.state()["filament"]["material"], "PLA")
 
     def test_the_stage_at_rest_is_idle(self):
         self.there.state.update(gcode_state="FINISH", stg_cur=255)
