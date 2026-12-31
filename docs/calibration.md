@@ -300,6 +300,7 @@ relies on, are in [knowledge/p1s-camera.md](knowledge/p1s-camera.md).
 | `calibrate.py` | The calibration run: a marker model, and stills at known bed heights and toolhead positions. |
 | `fit_markers.py` | Fits the camera's model from the calibration run's marker stills. |
 | `fit_camera.py` | A quicker fit from stills of a print in progress, less exact away from the part. |
+| `parked.py` | Where a sliding bed is in the printer's time-lapse pictures ([the A1](a1.md)). |
 | `toolhead.py` | Places the toolhead in a still and masks what it covers, from the calibration's toolhead stills; the blur test. |
 | `empty_plate.py` | The empty plate's library, from the calibration's stills of it (used by [the checks](checks.md)). |
 | `cameras/p1s.json` | One P1S's fitted camera, a starting point for another. |

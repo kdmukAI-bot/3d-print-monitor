@@ -6,6 +6,11 @@ grows (the Bambu Lab P1 and X1 series), the toolhead moves only in X and Y, so t
 is fixed in the camera's frame. A point the G-code laid at height z, seen while the
 nozzle is at height z_nozzle, sits at Z = z - z_nozzle.
 
+On a printer whose bed slides (the A1), the print moves toward and away from the camera
+all the time, so only a still taken with the bed at a known place can be compared:
+parked.py finds those. mount then says what the camera is fixed to, y counts from the
+nozzle, and parked() gives the camera as such a still sees the print.
+
 The lens is a fisheye (Kannala-Brandt, the model OpenCV's fisheye module uses): a ray at
 angle theta from the optical axis lands at radius f * theta * (1 + k1 theta^2 + k2
 theta^4 + k3 theta^6 + k4 theta^8) from the principal point. A polynomial like this can
@@ -14,7 +19,7 @@ the frame; project() treats anything past that angle as out of view.
 """
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
@@ -36,6 +41,7 @@ class Camera:
     k4: float = 0.0
     width: int = 1280
     height: int = 720
+    mount: str = ""  # with a sliding bed: "gantry" (it rises with the nozzle) or "frame"
 
     NAMES = ("x", "y", "z", "yaw", "pitch", "roll", "f", "u0", "v0", "k1", "k2", "k3",
              "k4")
@@ -46,6 +52,13 @@ class Camera:
     @classmethod
     def from_vector(cls, v, width=1280, height=720):
         return cls(*map(float, v), width=width, height=height)
+
+    def parked(self, park, z_nozzle):
+        """This camera as a still sees the print with the bed parked: in the G-code's own
+        X and Y, with Z measured from z_nozzle, where the renderer puts the nozzle's
+        plane. park: a parked.Park. On the frame, z counts from the plate."""
+        rise = park.z if self.mount == "gantry" else 0.0
+        return replace(self, y=self.y + park.y, z=self.z + rise - z_nozzle, mount="")
 
     def axes(self):
         """The camera's right, down, and forward unit vectors, in printer coordinates."""
@@ -107,8 +120,12 @@ class Camera:
             f.write("\n")
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, sliding=False):
+        """sliding: whether the caller can handle a printer whose bed slides."""
         with open(path) as f:
             data = json.load(f)
+        if data.get("mount") and not sliding:
+            raise ValueError(f"{path} is for a printer whose bed slides, which only "
+                             f"fit_camera.py and compare.py can use so far (docs/a1.md)")
         keys = set(cls.__dataclass_fields__)
         return cls(**dict((k, v) for k, v in data.items() if k in keys))

@@ -21,6 +21,10 @@ A round part looks the same from mirrored camera positions, so the part alone ca
 a camera at the front left from one at the front right; the prime line, far off to one
 side, can. Stills of a part that isn't round help too. Use stills spread over many
 layers.
+
+With G-code for a printer whose bed slides (the A1), the stills have to be from the
+printer's own time-lapse, taken with the bed parked (parked.py, docs/a1.md). Where such a
+printer's camera is fixed is fitted too: on the frame, or on the gantry.
 """
 import argparse
 import math
@@ -32,12 +36,15 @@ from scipy import ndimage as ndi
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 
+import parked
 import toolpath
 from camera import Camera
 
 EDGE_TOP = 60  # px: side edges are used only this far below the part's top in the frame
 SAMPLE = 1.0  # mm between predicted points along the walls
 FREE = ("x", "y", "z", "yaw", "pitch", "roll", "f", "k1", "k2")  # the fitted parameters
+LENS = 0.3  # the most distortion (k1, k2) allowed with a sliding bed
+ROUGH = 100.0  # mm: how far off --near may be, each way
 
 def white_mask(rgb):
     """The pale part in a still: bright, unsaturated pixels that lean blue (white
@@ -65,8 +72,9 @@ class Still:
     """What one still shows: the seen outline points, and a distance map outside the
     seen part."""
 
-    def __init__(self, path, layer):
-        self.path, self.layer = path, layer
+    def __init__(self, path, layer, park=None, z_nozzle=0.0):
+        """park, z_nozzle: with a sliding bed, where it was and the layer's height."""
+        self.path, self.layer, self.park, self.z_nozzle = path, layer, park, z_nozzle
         rgb = np.asarray(Image.open(path).convert("RGB"))
         self.shape = rgb.shape[:2]
         self.mask = white_mask(rgb)
@@ -95,6 +103,11 @@ class Still:
         # slack for the mask's own edge).
         self.outside = ndi.distance_transform_edt(~ndi.binary_dilation(self.mask))
         self.prime = find_prime(rgb, self.mask)
+
+
+    def view(self, cam):
+        """The camera as this still sees the print."""
+        return cam.parked(self.park, self.z_nozzle) if self.park else cam
 
 
 def find_prime(rgb, part):
@@ -177,7 +190,8 @@ def residuals(vec, base, stills, points, weight_inside=0.5, weight_prime=1.0):
     cam = base_with(base, vec)
     res = []
     for s, (pts, prime) in zip(stills, points):
-        u, v, depth = cam.project(pts)
+        view = s.view(cam)
+        u, v, depth = view.project(pts)
         # Seen outline to the nearest predicted point.
         d, _ = cKDTree(np.c_[u, v][depth > 1]).query(s.outline)
         res.append(d)
@@ -194,7 +208,7 @@ def residuals(vec, base, stills, points, weight_inside=0.5, weight_prime=1.0):
         # The seen prime line should lie on the predicted one, and the predicted line,
         # where it falls in the frame, near the seen one (capped: the line may be broken).
         if len(prime) and len(s.prime):
-            u, v, depth = cam.project(prime)
+            u, v, depth = view.project(prime)
             ok = depth > 1
             d, _ = cKDTree(np.c_[u, v][ok]).query(s.prime)
             res.append(weight_prime * d)
@@ -233,16 +247,56 @@ def grid_starts(stills, points, w, h, keep=3):
     return [cam for _, cam in tried[:keep]]
 
 
+def sliding_starts(stills, points, near, w, h):
+    """Starting cameras for a printer whose bed slides, one for each of the two places the
+    camera can be fixed to: from roughly where it is (see --near), moved to where the
+    part's extent in every still comes out right. The part's outline alone won't do: from
+    the plate's other side, it can look the same."""
+    few = [p[::max(1, len(p) // 1500)] for p, _ in points]
+    seen = np.array([[f(xy) for xy in s.outline.T for f in (np.min, np.max)] for s in stills])
+    names = FREE[:7]  # not the lens's distortion
+
+    def camera(vec, mount):
+        return Camera(**dict(zip(names, map(float, vec))), u0=w / 2, v0=h / 2, width=w,
+                      height=h, mount=mount)
+
+    def extent(vec, mount):
+        out = []
+        for s, p, want in zip(stills, few, seen):
+            u, v, depth = s.view(camera(vec, mount)).project(p)
+            if (depth <= 1).any():
+                return np.full(seen.size, 1e4)
+            out.append(np.array([u.min(), u.max(), v.min(), v.max()]) - want)
+        return np.concatenate(out)
+
+    out, middle = [], len(stills) // 2
+    target, size = np.median(few[middle], 0), np.ptp(few[middle][:, 0])
+    most = np.r_[np.full(3, ROUGH), np.full(4, np.inf)]
+    for mount in ("gantry", "frame"):
+        at = stills[middle].view(Camera(*near, 0, 0, 0, 1, 0, 0, mount=mount))
+        far = math.dist((at.x, at.y, at.z), target)
+        aim = look_at(at.x, at.y, at.z, target, np.ptp(seen[middle][:2]) / size * far, w, h)
+        vec = np.array([*near, aim.yaw, aim.pitch, 0.0, aim.f])
+        sol = least_squares(extent, vec, args=(mount,), loss="soft_l1", f_scale=3.0,
+                            x_scale="jac", bounds=(vec - most, vec + most))
+        out.append(camera(sol.x, mount))
+    return out
+
+
 def base_with(base, vec):
     data = dict((n, getattr(base, n)) for n in Camera.NAMES)
     data.update(zip(FREE, map(float, vec)))
-    return Camera(**data, width=base.width, height=base.height)
+    return Camera(**data, width=base.width, height=base.height, mount=base.mount)
 
 
 def fit(stills, points, start, verbose=True):
     x0 = np.array([getattr(start, n) for n in FREE])
+    # From a rough start, a lens left free can fold part of the print out of the view,
+    # where it costs nothing.
+    most = [LENS if start.mount and n in ("k1", "k2") else np.inf for n in FREE]
     sol = least_squares(residuals, x0, args=(start, stills, points), loss="soft_l1",
-                        f_scale=3.0, x_scale="jac", diff_step=1e-4, max_nfev=400)
+                        f_scale=3.0, x_scale="jac", diff_step=1e-4, max_nfev=400,
+                        bounds=(np.negative(most), most))
     cam = base_with(start, sol.x)
     return cam, sol
 
@@ -253,11 +307,12 @@ def report(cam, stills, points):
     (where it is in the frame) to the nearest light pixel."""
     rows = []
     for s, (pts, prime) in zip(stills, points):
-        u, v, depth = cam.project(pts)
+        view = s.view(cam)
+        u, v, depth = view.project(pts)
         d, _ = cKDTree(np.c_[u, v][depth > 1]).query(s.outline)
         line = float("nan")
         if len(prime) and len(s.prime):
-            u, v, depth = cam.project(prime)
+            u, v, depth = view.project(prime)
             line = float(np.median(cKDTree(np.c_[u, v][depth > 1]).query(s.prime)[0]))
         rows.append((s.path, s.layer, np.median(d), np.percentile(d, 90), line))
     return rows
@@ -271,16 +326,27 @@ def main():
     ap.add_argument("--check", action="append", default=[], metavar="JPEG:LAYER",
                     help="a still to test the fit on, not used to fit it")
     ap.add_argument("--init", help="a camera JSON to start from (default: a P1S guess)")
+    ap.add_argument("--near", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                    help="with a sliding bed: roughly where the camera is, in mm from the "
+                         "nozzle, with the nozzle down on the plate at X 0 (X to the right, Y "
+                         "to the back, Z up)")
     ap.add_argument("-o", "--out", default="camera.json")
     args = ap.parse_args()
 
-    tp = toolpath.load(args.gcode)
+    text = toolpath.read_text(args.gcode)
+    tp, slides = toolpath.parse(text), parked.slides(text)
+    parks = parked.parks(text) if slides else {}
+    if slides and not (args.near or args.init):
+        ap.error("this printer's bed slides, so --near is needed (docs/a1.md)")
 
     def load(items):
         stills, points = [], []
         for item in items:
             path, layer = item.rsplit(":", 1)
-            s = Still(path, int(layer))
+            layer = int(layer)
+            if slides and layer not in parks:
+                sys.exit(f"the G-code takes no time-lapse picture in layer {layer}")
+            s = Still(path, layer, parks.get(layer), tp.layer_z[layer])
             stills.append(s)
             points.append((wall_points(tp, s.layer), prime_points(tp, s.layer)))
         return stills, points
@@ -288,17 +354,20 @@ def main():
     stills, points = load(args.still)
     h, w = stills[0].shape
     if args.init:
-        starts = [Camera.load(args.init)]
+        starts = [Camera.load(args.init, sliding=slides)]
     else:
-        starts = grid_starts(stills, points, w, h)
+        starts = (sliding_starts(stills, points, args.near, w, h) if slides
+                  else grid_starts(stills, points, w, h))
     best = None
     for start in starts:
         cam, sol = fit(stills, points, start)
-        print(f"start yaw {start.yaw:+.0f}: cost {sol.cost:.3f}", file=sys.stderr)
+        on = f"on the {start.mount}, " if start.mount else ""
+        print(f"start {on}yaw {start.yaw:+.0f}: cost {sol.cost:.3f}", file=sys.stderr)
         if best is None or sol.cost < best[1].cost:
             best = (cam, sol)
     cam = best[0]
-    print("camera:", ", ".join(f"{n} {getattr(cam, n):.4g}" for n in Camera.NAMES))
+    print("camera:", ", ".join(f"{n} {getattr(cam, n):.4g}" for n in Camera.NAMES)
+          + (f", fixed to the {cam.mount}" if cam.mount else ""))
     print("fit (seen outline to predicted part, px; prime line to the nearest light "
           "pixel, px):")
     for path, layer, med, p90, line in report(cam, stills, points):

@@ -28,6 +28,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 
+import parked
 import render_layer
 import toolhead
 import toolpath
@@ -141,10 +142,11 @@ def main():
     ap.add_argument("--no-toolhead", action="store_true",
                     help="score without the toolhead library")
     args = ap.parse_args()
-    tp = toolpath.load(args.gcode)
-    cam = Camera.load(args.camera)
+    text = toolpath.read_text(args.gcode)
+    tp, cam = toolpath.parse(text), Camera.load(args.camera, sliding=True)
+    parks = parked.parks(text) if cam.mount else {}
     lib = None
-    if not args.no_toolhead:
+    if not args.no_toolhead and not cam.mount:  # a sliding bed's stills are of it parked
         if Path(args.toolhead).exists():
             lib = toolhead.Library.load(args.toolhead)
         else:
@@ -152,7 +154,12 @@ def main():
                   "count as missing", file=sys.stderr)
     for item in args.still:
         path, layer = item.rsplit(":", 1)
-        share, n, hidden = score(tp, cam, path, int(layer), args.clear, args.shift,
+        view = cam
+        if cam.mount:
+            if int(layer) not in parks:
+                sys.exit(f"the G-code takes no time-lapse picture in layer {layer}")
+            view = cam.parked(parks[int(layer)], tp.nozzle_z(int(layer)))
+        share, n, hidden = score(tp, view, path, int(layer), args.clear, args.shift,
                                  args.save, args.depth, lib)
         note = f", {hidden} hidden by the toolhead" if lib is not None else ""
         if share is None and hidden:

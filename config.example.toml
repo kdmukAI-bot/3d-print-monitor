@@ -1,6 +1,9 @@
 # 3d-print-monitor settings. Copy to ~/.config/3d-print-monitor/config.toml and fill in.
 
 [printer]
+# "P1S" or "A1". An A1 gets the AI review and the printer's own errors, but not the checks
+# below (docs/a1.md).
+model = "P1S"
 # The printer's address on your network. Reserve it in your router, so it doesn't change.
 host = "192.168.1.50"
 # From the printer's screen, or the label on its back. The printer's certificate has to be

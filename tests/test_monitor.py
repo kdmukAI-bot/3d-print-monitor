@@ -5,6 +5,7 @@ for. Run with
 """
 import argparse
 import sys
+import tempfile
 import threading
 import unittest
 import unittest.mock
@@ -66,6 +67,43 @@ class WithoutAITest(unittest.TestCase):
                          "where expected: post. It is on layer 6 of 120, about 5% of the way up.")
         self.assertEqual(paused, [True])  # a part that is down pauses at once
         self.assertEqual(sent[2], "Two posts finished on the P1S.")
+
+
+class ModelTest(unittest.TestCase):
+    def load(self, printer, more=""):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "config.toml"
+            path.write_text('[printer]\nhost = "h"\nserial = "s"\naccess_code_file = "a"\n'
+                            f'{printer}\n[telegram]\ntoken_file = "t"\nchat_id_file = "c"\n{more}')
+            names = ("PRINTER", "MODEL", "TELEGRAM_TOKEN", "TELEGRAM_CHAT", "CROP_TOP", "CHECKS",
+                     "PAGE_SETTINGS")
+            with unittest.mock.patch.multiple(monitor, **{n: getattr(monitor, n) for n in names}):
+                monitor.load_config(path)
+                return monitor.MODEL
+
+    def test_a_p1s_unless_told(self):
+        self.assertEqual(self.load(""), "P1S")
+        self.assertEqual(self.load('model = "A1"'), "A1")
+
+    def test_what_cannot_work_is_refused(self):
+        self.load('model = "P1S"', "[checks]\nenabled = true")
+        for args in ('model = "X9"',), ('model = "A1"', "[checks]\nenabled = true"):
+            with self.assertRaises(SystemExit):
+                self.load(*args)
+
+    def test_the_ai_review_is_told_about_the_model(self):
+        told = {}
+        for model in monitor.SCENES:
+            with unittest.mock.patch.multiple(
+                    monitor, MODEL=model,
+                    ask_claude=lambda cli, m, system, content: told.update({model: system}) or
+                    '{"status": "ok", "reason": ""}'):
+                self.assertEqual(monitor.judge(b"", None, None, None, "", "m", "cli")[0], "ok")
+            self.assertIn('{"status": "ok" | "problem"', told[model])
+            self.assertIn(f"Bambu Lab {model} 3D printer", told[model])
+        self.assertIn("bed moves down", told["P1S"])
+        self.assertNotIn("bed moves down", told["A1"])
+        self.assertIn("bed slides", told["A1"])
 
 
 class ReviewTest(unittest.TestCase):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watch every print on a Bambu Lab P1S, and send a Telegram alert with the camera's still
+"""Watch every print on a Bambu Lab P1S or A1, and send a Telegram alert with the camera's still
 when the AI review sees a failure in it or the printer reports one.
 
 It stays connected to the printer over the local network (printer.py), which reports every
@@ -65,6 +65,7 @@ PARKED_BY = 25  # seconds after the last layer; a steady view later may be the l
 
 # Settings from the config file (load_config fills these in).
 PRINTER = None  # a printer.Printer
+MODEL = "P1S"  # the printer's model: a key of SCENES
 TELEGRAM_TOKEN = Path()
 TELEGRAM_CHAT = Path()
 CROP_TOP = 0  # rows cut from the top of each still before the AI review sees it
@@ -74,19 +75,15 @@ PAGE = None  # the live_page.Page, if it runs
 OFTEN = 180  # the most seconds between the AI review's looks while the checks don't work
 reached = None  # whether the printer could be reached at the last look
 
-SYSTEM = """You check stills from the camera inside a Bambu Lab P1S 3D printer, looking
+SYSTEM = """You check stills from the camera {inside} a Bambu Lab {model} 3D printer, looking
 for a failed print. Reply with one JSON object and nothing else:
-{"status": "ok" | "problem" | "unclear", "reason": "<one short sentence>"}
+{{"status": "ok" | "problem" | "unclear", "reason": "<one short sentence>"}}
 
-The camera is fixed in the chamber's left wall near the front, a little above the
-nozzle's height, looking right and slightly back across the plate; the top of the frame
-may be cropped off. You may
+{camera} You may
 also get the slicer's preview of the plate: what is being printed, as it will look when
 finished, drawn from a different angle than the camera's. Compare the part's shape so
 far with the lower part of that preview, up to the share of its height already printed.
-The print bed moves down as the print grows, so the part sinks in the frame over time
-while the toolhead stays near the top. A white box standing at the back of the chamber
-may be an air filter, not a print. Glue on the plate can leave white haze and marks
+{scene} Glue on the plate can leave white haze and marks
 there.
 
 "problem" means a failure you can see: the part knocked over, broken off, or shifted
@@ -96,6 +93,28 @@ part under it. "unclear" means you can't judge: the part is hidden (for example 
 the toolhead), the image is dark or blurred, or no part is in view. Otherwise "ok".
 Don't call a small cosmetic flaw a problem. When an earlier still that was judged ok
 is given too, use it to see what changed."""
+
+# What the AI review is told about each model: its camera, and what to expect in view.
+SCENES = {
+    "P1S": dict(
+        inside="inside",
+        camera="""The camera is fixed in the chamber's left wall near the front, a little above the
+nozzle's height, looking right and slightly back across the plate; the top of the frame
+may be cropped off.""",
+        scene="""The print bed moves down as the print grows, so the part sinks in the frame over time
+while the toolhead stays near the top. A white box standing at the back of the chamber
+may be an air filter, not a print."""),
+    "A1": dict(
+        inside="of",
+        camera="""The printer is open, with no chamber, so the room and people may be in view behind it;
+the top of the frame may be cropped off.""",
+        scene="""The print bed slides back and forth all the time, carrying the part with it, and the
+toolhead rises as the print grows. So the part's place in the frame and its distance
+differ from one still to the next, and it may be blurred: neither means that it came
+loose. Judge whether it still stands on the plate the way it was printed. The printer
+purges and wipes its nozzle beside the plate, so small curls of plastic there are
+normal."""),
+}
 
 TOOLHEAD_HIDES = "The toolhead may hide part of it in some stills."
 FOUND = """A program compares every still with the print's G-code. It just reported:
@@ -238,7 +257,7 @@ class FinishStill(threading.Thread):
 
 def load_config(path):
     """Read the settings file into the module's settings."""
-    global PRINTER, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS, PAGE_SETTINGS
+    global PRINTER, MODEL, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS, PAGE_SETTINGS
     with open(path, "rb") as f:
         cfg = tomllib.load(f)
     p, tg = cfg["printer"], cfg["telegram"]
@@ -248,6 +267,11 @@ def load_config(path):
     CROP_TOP = int(cfg.get("camera", {}).get("crop_top", 0))
     CHECKS = cfg.get("checks", {})
     PAGE_SETTINGS = cfg.get("page", {})
+    MODEL = p.get("model", "P1S")
+    if MODEL not in SCENES:
+        sys.exit(f"[printer] model is {MODEL!r}, but has to be one of: {', '.join(SCENES)}")
+    if MODEL == "A1" and CHECKS.get("enabled"):
+        sys.exit("[checks] can't be on with an A1 yet: its bed slides (docs/a1.md)")
 
 
 def image_block(data, media_type="image/jpeg"):
@@ -270,7 +294,7 @@ def judge(jpeg, earlier, preview, part, where, model, agent, found=None):
                 (f"What is printing: {part} " if part else "")
                 + f"{where} {TOOLHEAD_HIDES} Reply with the JSON object only."]
     try:
-        text = ask_claude(agent, model, SYSTEM, content)
+        text = ask_claude(agent, model, SYSTEM.format(model=MODEL, **SCENES[MODEL]), content)
     except AgentError as e:
         return "error", str(e)
     start, end = text.find("{"), text.rfind("}")
@@ -368,9 +392,9 @@ def pause():
         PRINTER.pause()
     except OSError as e:
         log(f"pause failed: {e}")
-        telegram(f"Tried to pause the P1S, but it failed: {e}")
+        telegram(f"Tried to pause the {MODEL}, but it failed: {e}")
         return None
-    telegram("Paused the P1S.")
+    telegram(f"Paused the {MODEL}.")
     return time.time()
 
 
@@ -469,7 +493,7 @@ def watch(args, agent):
     else:
         judging = ("judged only by the checks without AI" if CHECKS.get("enabled")
                    else "printer errors only, with no AI review")
-    said = (f"Watching {task} on the P1S: {judging}; {pausing}.", where(p))
+    said = (f"Watching {task} on the {MODEL}: {judging}; {pausing}.", where(p))
     telegram(" ".join(x for x in said if x), jpeg, PAGE and page_link())
     log(f"print started: {task}")
     final = FinishStill()
@@ -489,7 +513,7 @@ def watch(args, agent):
             gone = time.time()
         elif gone and time.time() - gone > GONE:
             gone = 0  # told
-            telegram(f"The print monitor can't reach the P1S ({PRINTER.why()}), so it isn't "
+            telegram(f"The print monitor can't reach the {MODEL} ({PRINTER.why()}), so it isn't "
                      f"watching {task}.")
         if p["status"] in ("finish", "failed", "idle"):
             final.over.set()
@@ -500,9 +524,9 @@ def watch(args, agent):
                 jpeg = final.jpeg or snapshot()
                 if jpeg:
                     save(jpeg, "finish")
-                telegram(f"{task} finished on the P1S.", jpeg)
+                telegram(f"{task} finished on the {MODEL}.", jpeg)
             else:
-                telegram(f"{task} on the P1S ended: {p['status']}.", snapshot())
+                telegram(f"{task} on the {MODEL} ended: {p['status']}.", snapshot())
             log(f"print ended: {p['status']}")
             return
         if p["status"] == "pause":
@@ -514,12 +538,12 @@ def watch(args, agent):
             earlier, note = snapshot(), f" {RESUMED}"
             last_check = time.time()
         elif p["status"] == "running" and pressed and time.time() - pressed > PAUSE_TAKES:
-            telegram(f"Sent a pause, but the P1S still says that it is printing {task}.")
+            telegram(f"Sent a pause, but the {MODEL} still says that it is printing {task}.")
             log("the pause didn't take")
             pressed = None
         codes = [c for c in (p["error"], *p["health"].split(", ")) if c]
         if set(codes) - told:
-            telegram(f"The P1S reports an error on {task}: {', '.join(codes)}. {where(p)}",
+            telegram(f"The {MODEL} reports an error on {task}: {', '.join(codes)}. {where(p)}",
                      snapshot())
             log(f"printer error: {p}")
             told.update(codes)
