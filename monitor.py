@@ -445,7 +445,10 @@ def start_page():
     from live_page import Page
     host, port = PAGE_SETTINGS.get("host", "127.0.0.1"), int(PAGE_SETTINGS.get("port", 8765))
     try:
-        PAGE = Page(host, port, PRINTER, log, STATE, bool(CHECKS.get("enabled"))).start()
+        page = Page(host, port, PRINTER, log, STATE, bool(CHECKS.get("enabled")))
+        if MODEL == "A1":
+            page.why = "The A1's bed slides. Only the camera view is available."
+        PAGE = page.start()
     except OSError as e:
         log(f"no live page: can't serve it on {host}:{port}: {e}")
         return
@@ -494,7 +497,9 @@ def watch(args, agent):
     jpeg = snapshot()
     pausing = (f"pauses the print after {args.pause_after} problem verdicts without an OK"
                if args.pause_after else "never pauses the print")
-    if args.pause_after and p["signed"]:
+    if not agent and not CHECKS.get("enabled"):
+        pausing = "never pauses the print"
+    elif args.pause_after and p["signed"]:
         pausing = "can't pause the print, because the printer's Developer Mode is off"
     if agent:
         judging = f"a still every {args.every // 60} min, judged by AI ({args.model})"
@@ -575,8 +580,8 @@ def watch(args, agent):
                     f"({'none' if jpeg is None else 'same as the last'})")
                 if blind == BLIND_CHECKS:
                     telegram(f"The print monitor has had no fresh camera still for "
-                             f"{blind} checks, so it can't see {task}. The camera serves "
-                             f"two programs at once: is it open in two others? {where(p)}")
+                             f"{blind} checks, so it can't see {task}. Check whether "
+                             f"other programs are using the camera. {where(p)}")
             else:
                 blind, last_jpeg = 0, jpeg
                 status, reason = judge(jpeg, earlier, cover(), args.part,

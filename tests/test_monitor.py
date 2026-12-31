@@ -136,6 +136,11 @@ class A1WatchTest(unittest.TestCase):
         self.assertEqual(count, 0)
         self.assertFalse(any("finished" in text for text in sent))
 
+    def test_error_only_mode_does_not_promise_pauses(self):
+        count, sent = self.watch([], agent=None)
+        self.assertEqual(count, 0)
+        self.assertIn("never pauses", sent[0])
+
 
 class ModelTest(unittest.TestCase):
     def load(self, printer, more=""):
@@ -148,6 +153,15 @@ class ModelTest(unittest.TestCase):
             with unittest.mock.patch.multiple(monitor, **{n: getattr(monitor, n) for n in names}):
                 monitor.load_config(path)
                 return monitor.MODEL
+
+    def test_a1_page_does_not_suggest_enabling_unsupported_checks(self):
+        import live_page
+        with unittest.mock.patch.multiple(monitor, MODEL="A1", PAGE=None, log=lambda *a: None,
+                                          PAGE_SETTINGS=dict(enabled=True), CHECKS={}), \
+                unittest.mock.patch.object(live_page, "Page") as page:
+            monitor.start_page()
+            self.assertIn("A1", page.return_value.why)
+            self.assertFalse(page.call_args.args[-1])
 
     def test_a_p1s_unless_told(self):
         self.assertEqual(self.load(""), "P1S")
