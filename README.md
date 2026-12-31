@@ -116,7 +116,7 @@ On the service's command line:
 - `--every SECONDS`: time between the AI review's looks at a still (default 180). With
   the checks without AI on, 900 is enough.
 - `--model`: the AI agent's model (default `sonnet`).
-- `--pause-after N`: problem checks in a row before the print is paused (default 2; 0 for
+- `--pause-after N`: problem verdicts without an OK before pausing (default 2, 0 for
   never).
 - `--part TEXT`: what is printing, in words, for the AI review. For an unusual part, say
   which way intended features (pockets, holes, overhangs) face, so they aren't taken for

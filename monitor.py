@@ -6,9 +6,9 @@ It stays connected to the printer over the local network (printer.py), which rep
 change of its state. While a print runs, every --every seconds it takes a still from the
 printer's camera and asks an AI agent (the AI review; see ask_claude) whether the part is
 still standing and printing cleanly, showing it the slicer's preview of the plate as what
-is being printed. It pauses the print once --pause-after checks in a row see
-a problem. Run as a user service (3d-print-monitor.service), it waits for a print, watches
-it, and waits for the next, with the printer switched off in between or not. The finish
+is being printed. It pauses the print once --pause-after checks see a problem
+without a good verdict between them. As a user service (3d-print-monitor.service),
+it watches each print and waits for the next, even if the printer goes off. The finish
 message's still is taken after the toolhead parks and before the bed drops.
 
 With [page] on, it serves a web page that shows the print as it happens (live_page.py).
@@ -385,9 +385,17 @@ def telegram(text, jpeg=None, link=None):
         log(f"Telegram send failed: {type(e).__name__}")
 
 
-def pause():
+def pause(task, seen):
     """Pause the print and send a message: the time of the command, or None if it
     failed."""
+    # Getting a judgment and sending the alert can take minutes. Don't act
+    # on an old still if the printer stopped, switched jobs or started over.
+    now = PRINTER.state()
+    if (now["status"] != "running" or now["signed"] or seen["signed"]
+            or task != seen["task"] or task != now["task"]
+            or now["layers"] != seen["layers"] or (now["layer"] or 0) < (seen["layer"] or 0)):
+        log("skipping pause: cannot confirm the same running print with pause available")
+        return None
     try:
         PRINTER.pause()
     except OSError as e:
@@ -484,7 +492,7 @@ def watch(args, agent):
     p = printer()
     task = p["task"]
     jpeg = snapshot()
-    pausing = (f"pauses the print after {args.pause_after} failed checks in a row"
+    pausing = (f"pauses the print after {args.pause_after} problem verdicts without an OK"
                if args.pause_after else "never pauses the print")
     if args.pause_after and p["signed"]:
         pausing = "can't pause the print, because the printer's Developer Mode is off"
@@ -515,11 +523,15 @@ def watch(args, agent):
             gone = 0  # told
             telegram(f"The print monitor can't reach the {MODEL} ({PRINTER.why()}), so it isn't "
                      f"watching {task}.")
-        if p["status"] in ("finish", "failed", "idle"):
+        changed = p["status"] in ("running", "pause") and p["task"] != task
+        if changed or p["status"] in ("finish", "failed", "idle"):
             final.over.set()
             if checks:
                 checks.over.set()
             final.join(30)
+            if changed:
+                log("printer task changed, watching the new print afresh")
+                return
             if p["status"] == "finish":
                 jpeg = final.jpeg or snapshot()
                 if jpeg:
@@ -529,6 +541,8 @@ def watch(args, agent):
                 telegram(f"{task} on the {MODEL} ended: {p['status']}.", snapshot())
             log(f"print ended: {p['status']}")
             return
+        if p["status"] != "running":
+            unclear = errors = blind = 0
         if p["status"] == "pause":
             halted = True
         elif p["status"] == "running" and halted:
@@ -555,6 +569,7 @@ def watch(args, agent):
             # A live camera never gives the same JPEG twice, so an identical one is
             # frozen.
             if jpeg is None or jpeg == last_jpeg:
+                unclear = errors = 0
                 blind += 1
                 log(f"layer {p['layer']}/{p['layers']}: no fresh still "
                     f"({'none' if jpeg is None else 'same as the last'})")
@@ -572,14 +587,16 @@ def watch(args, agent):
                 if status == "ok":
                     earlier, strikes, unclear, errors = jpeg, 0, 0, 0
                 elif status == "problem":
+                    unclear = errors = 0
                     strikes += 1
                     if strikes in (1, 2) or strikes % 5 == 0:
                         telegram(f"Possible failure on {task} ({strikes} check"
-                                 f"{'s' if strikes > 1 else ''} in a row): {reason} "
+                                 f"{'s' if strikes > 1 else ''} without an OK): {reason} "
                                  f"{where(p)}", jpeg)
                     if args.pause_after and strikes >= args.pause_after and not pressed:
-                        pressed = pause()
+                        pressed = pause(task, p)
                 elif status == "unclear":
+                    errors = 0
                     # The first few millimeters are too thin to see from the camera.
                     if (p["layer"] or 0) >= EARLY_LAYERS:
                         unclear += 1
@@ -587,6 +604,7 @@ def watch(args, agent):
                         telegram(f"Three stills in a row of {task} were unclear: "
                                  f"{reason}", jpeg)
                 else:
+                    unclear = 0
                     errors += 1
                     if errors == 3:
                         telegram(f"The print monitor can't get a judgment: {reason}")
@@ -620,7 +638,7 @@ def watch(args, agent):
             continue
         strikes, last_check = strikes + 1, time.time()
         if args.pause_after and not pressed and (found.failed or strikes >= args.pause_after):
-            pressed = pause()
+            pressed = pause(task, p)
 
 
 def main():
@@ -632,7 +650,7 @@ def main():
                     help="seconds between the AI review's looks at a still")
     ap.add_argument("--model", default="sonnet", help="the AI agent's model")
     ap.add_argument("--pause-after", type=int, default=2,
-                    help="press Pause after this many problem checks in a row (0: never)")
+                    help="press Pause after this many problem verdicts without an OK (0: never)")
     ap.add_argument("--record", metavar="FOLDER",
                     help="with the checks on every still: keep the stills of each print in "
                          "a folder of its own in here, for replay.py and overlay.py")

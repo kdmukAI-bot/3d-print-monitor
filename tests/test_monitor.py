@@ -57,7 +57,7 @@ class WithoutAITest(unittest.TestCase):
         with unittest.mock.patch.multiple(
                 monitor, printer=printer, snapshot=lambda: b"still", save=lambda *a: None,
                 telegram=lambda text, jpeg=None, link=None: sent.append(text),
-                pause=lambda: paused.append(True) or 1.0, judge=judge, log=lambda text: None,
+                pause=lambda *a: paused.append(True) or 1.0, judge=judge, log=lambda text: None,
                 FinishStill=FinishStill, start_checks=Checks, POLL=0.01,
                 CHECKS=dict(enabled=True), PAGE=None):
             monitor.watch(args, None)
@@ -67,6 +67,74 @@ class WithoutAITest(unittest.TestCase):
                          "where expected: post. It is on layer 6 of 120, about 5% of the way up.")
         self.assertEqual(paused, [True])  # a part that is down pauses at once
         self.assertEqual(sent[2], "Two posts finished on the P1S.")
+
+
+class A1WatchTest(unittest.TestCase):
+    """The A1 has only the AI review to judge a still. No device or agent is used."""
+
+    def watch(self, results, *, signed=False, after=None, agent="cli", threshold=2,
+              task="Brackets"):
+        args = argparse.Namespace(every=0, model="sonnet", pause_after=threshold, part=None,
+                                  record=None)
+        device = unittest.mock.Mock()
+        current = dict(status="running", stage="printing", layer=32, layers=120, task=task,
+                       error="", health="", signed=signed)
+        device.state.side_effect = lambda: dict(current)
+        device.cover.return_value = None
+        device.names.return_value = {}
+        sent = []
+        frames = iter([b"start"] + [None if s == "blind" else bytes([i])
+                                   for i, s in enumerate(results)] + [b"finish"])
+        steps = iter(["start", *results])
+
+        def poll():
+            step = next(steps, None)
+            if step is None:
+                current.update(status="finish")
+            elif step == "switch":
+                current.update(task="Replacement")
+            return dict(current)
+
+        def judge(jpeg, *args):
+            if after:
+                current.update(after)
+            return results[jpeg[0]], "test"
+
+        with unittest.mock.patch.multiple(
+                monitor, MODEL="A1", PRINTER=device, printer=poll, snapshot=lambda: next(frames),
+                save=lambda *a: None, telegram=lambda text, *a: sent.append(text),
+                judge=judge, log=lambda *a: None, skipped_note=lambda: "",
+                FinishStill=FinishStill, POLL=0, CHECKS={}, PAGE=None):
+            monitor.watch(args, agent)
+        return device.pause.call_count, sent
+
+    def test_only_clear_judgments_affect_the_problem_count(self):
+        self.assertEqual(self.watch(["problem", "ok", "problem"])[0], 0)
+        for interruption in ("unclear", "error", "blind"):
+            with self.subTest(interruption):
+                self.assertEqual(self.watch(["problem", interruption])[0], 0)
+                self.assertEqual(self.watch(["problem", interruption, "problem"])[0], 1)
+        count, sent = self.watch(["problem", "problem"])
+        self.assertEqual(count, 1)
+        self.assertIn("Paused the A1.", sent)
+        self.assertEqual(sent[-1], "Brackets finished on the A1.")
+        self.assertEqual(self.watch(["problem", "problem"], threshold=0)[0], 0)
+
+    def test_an_unnamed_print_can_still_be_paused(self):
+        self.assertEqual(self.watch(["problem", "problem"], task="a print")[0], 1)
+
+    def test_pause_rechecks_the_current_print(self):
+        # The printer may have moved on while waiting for the review or sending an alert.
+        for change in (dict(status="pause"), dict(status="finish"), dict(status=None),
+                       dict(task="Next job"), dict(layer=1), dict(signed=True)):
+            with self.subTest(change):
+                self.assertEqual(self.watch(["problem"], after=change, threshold=1)[0], 0)
+        self.assertEqual(self.watch(["problem"], signed=True, threshold=1)[0], 0)
+
+    def test_new_job_between_checks_does_not_inherit_old_warnings(self):
+        count, sent = self.watch(["problem", "switch", "problem"])
+        self.assertEqual(count, 0)
+        self.assertFalse(any("finished" in text for text in sent))
 
 
 class ModelTest(unittest.TestCase):
