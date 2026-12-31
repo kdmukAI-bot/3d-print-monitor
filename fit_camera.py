@@ -65,6 +65,8 @@ def white_mask(rgb):
                        minlength=n + 1)
     near[0] = 0
     near[np.unique(lab[0])] = 0
+    if not near.any():  # every piece touches the top edge
+        return np.zeros_like(m)
     return ndi.binary_fill_holes(lab == near.argmax())
 
 
@@ -335,7 +337,10 @@ def main():
 
     text = toolpath.read_text(args.gcode)
     tp, slides = toolpath.parse(text), parked.slides(text)
-    parks = parked.parks(text) if slides else {}
+    try:
+        parks = parked.parks(text) if slides else {}
+    except ValueError as e:
+        sys.exit(str(e))
     if slides and not (args.near or args.init):
         ap.error("this printer's bed slides, so --near is needed (docs/a1.md)")
 
@@ -351,10 +356,20 @@ def main():
             points.append((wall_points(tp, s.layer), prime_points(tp, s.layer)))
         return stills, points
 
-    stills, points = load(args.still)
-    h, w = stills[0].shape
-    if args.init:
-        starts = [Camera.load(args.init, sliding=slides)]
+    try:
+        stills, points = load(args.still)
+        checks, cpoints = load(args.check)
+        h, w = stills[0].shape
+        init = Camera.load(args.init, sliding=True) if args.init else None
+        if init:
+            init.check_bed(slides, args.init)
+        size = init or Camera(0, 0, 0, 0, 0, 0, 1, 0, 0, width=w, height=h)
+        for s in stills + checks:
+            size.check_size(s.shape[::-1], s.path)
+    except ValueError as e:
+        sys.exit(str(e))
+    if init:
+        starts = [init]
     else:
         starts = (sliding_starts(stills, points, args.near, w, h) if slides
                   else grid_starts(stills, points, w, h))
@@ -374,7 +389,6 @@ def main():
         print(f"  layer {layer:4d}: part median {med:.1f}, 90% {p90:.1f}; prime line "
               f"{line:.1f}  {path}")
     if args.check:
-        checks, cpoints = load(args.check)
         print("check (stills not used in the fit):")
         for path, layer, med, p90, line in report(cam, checks, cpoints):
             print(f"  layer {layer:4d}: part median {med:.1f}, 90% {p90:.1f}; prime line "

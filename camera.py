@@ -112,6 +112,22 @@ class Camera:
         return ((du * s)[..., None] * right + (dv * s)[..., None] * down +
                 np.cos(theta)[..., None] * fwd)
 
+    def check_size(self, size, path):
+        """Raise ValueError unless a picture's (width, height) is the one this camera was
+        fitted to: another size or crop puts everything somewhere else."""
+        if tuple(size) != (self.width, self.height):
+            raise ValueError(f"{path} is {size[0]}x{size[1]}, but the camera is for "
+                             f"{self.width}x{self.height} pictures")
+
+    def check_bed(self, slides, path):
+        """Raise ValueError unless this camera and a job are for the same kind of printer."""
+        if slides and not self.mount:
+            raise ValueError(f"{path} is for a printer whose bed doesn't slide, but this "
+                             "job's does")
+        if self.mount and not slides:
+            raise ValueError(f"{path} is for a printer whose bed slides, but this job's "
+                             "doesn't")
+
     def save(self, path, **extra):
         data = asdict(self)
         data.update(extra)
@@ -127,5 +143,7 @@ class Camera:
         if data.get("mount") and not sliding:
             raise ValueError(f"{path} is for a printer whose bed slides, which only "
                              f"fit_camera.py and compare.py can use so far (docs/a1.md)")
+        if data.get("mount", "") not in ("", "frame", "gantry"):
+            raise ValueError(f'{path}: mount must be "frame", "gantry" or left out')
         keys = set(cls.__dataclass_fields__)
         return cls(**dict((k, v) for k, v in data.items() if k in keys))
