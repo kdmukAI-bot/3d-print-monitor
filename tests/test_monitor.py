@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import monitor  # noqa: E402
+import printer as protocol  # noqa: E402
 from live_checks import Problem  # noqa: E402
 
 
@@ -73,10 +74,14 @@ class A1WatchTest(unittest.TestCase):
     """The A1 has only the AI review to judge a still. No device or agent is used."""
 
     def watch(self, results, *, signed=False, after=None, agent="cli", threshold=2,
-              task="Brackets"):
+              task="Brackets", drop_reply=False):
         args = argparse.Namespace(every=0, model="sonnet", pause_after=threshold, part=None,
                                   record=None)
-        device = unittest.mock.Mock()
+        device = unittest.mock.Mock(ports=protocol.PORTS)
+        if drop_reply:
+            link = protocol.Reports(device)
+            link.post = unittest.mock.Mock()  # sent, but the printer never answers
+            device.pause.side_effect = lambda: link.ask(dict(command="pause", param=""))
         current = dict(status="running", stage="printing", layer=32, layers=120, task=task,
                        error="", health="", signed=signed)
         device.state.side_effect = lambda: dict(current)
@@ -93,6 +98,8 @@ class A1WatchTest(unittest.TestCase):
                 current.update(status="finish")
             elif step == "switch":
                 current.update(task="Replacement")
+            elif step == "paused":
+                current.update(status="pause")
             return dict(current)
 
         def judge(jpeg, *args):
@@ -116,9 +123,31 @@ class A1WatchTest(unittest.TestCase):
                 self.assertEqual(self.watch(["problem", interruption, "problem"])[0], 1)
         count, sent = self.watch(["problem", "problem"])
         self.assertEqual(count, 1)
-        self.assertIn("Paused the A1.", sent)
+        self.assertIn("Sent a pause request to the A1.", sent)
+        self.assertNotIn("The A1 reports that Brackets is paused.", sent)
         self.assertEqual(sent[-1], "Brackets finished on the A1.")
         self.assertEqual(self.watch(["problem", "problem"], threshold=0)[0], 0)
+
+    def test_pause_is_confirmed_only_by_a_printer_report(self):
+        count, sent = self.watch(["problem", "problem", "paused", "paused"])
+        self.assertEqual(count, 1)
+        self.assertEqual(sent.count("The A1 reports that Brackets is paused."), 1)
+        self.assertLess(sent.index("Sent a pause request to the A1."),
+                        sent.index("The A1 reports that Brackets is paused."))
+
+    def test_no_confirmation_for_a_late_or_unanswered_request(self):
+        with unittest.mock.patch.object(protocol, "REPLY", 0.01), \
+                unittest.mock.patch.object(monitor, "PAUSE_TAKES", 0):
+            count, sent = self.watch(["problem", "problem", "ok"], drop_reply=True)
+        self.assertEqual(count, 1)
+        self.assertIn("Sent a pause request to the A1.", sent)
+        self.assertIn("Sent a pause, but the A1 still says that it is printing Brackets.", sent)
+        self.assertNotIn("The A1 reports that Brackets is paused.", sent)
+        _, sent = self.watch(["problem", "problem", "switch", "paused"])
+        self.assertNotIn("The A1 reports that Brackets is paused.", sent)
+        count, sent = self.watch(["problem", "paused"], threshold=1, after=dict(status="pause"))
+        self.assertEqual(count, 0)
+        self.assertNotIn("The A1 reports that Brackets is paused.", sent)
 
     def test_an_unnamed_print_can_still_be_paused(self):
         self.assertEqual(self.watch(["problem", "problem"], task="a print")[0], 1)

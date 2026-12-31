@@ -402,7 +402,7 @@ def pause(task, seen):
         log(f"pause failed: {e}")
         telegram(f"Tried to pause the {MODEL}, but it failed: {e}")
         return None
-    telegram(f"Paused the {MODEL}.")
+    telegram(f"Sent a pause request to the {MODEL}.")
     return time.time()
 
 
@@ -549,6 +549,8 @@ def watch(args, agent):
         if p["status"] != "running":
             unclear = errors = blind = 0
         if p["status"] == "pause":
+            if pressed and not halted:
+                telegram(f"The {MODEL} reports that {task} is paused.")
             halted = True
         elif p["status"] == "running" and halted:
             # Whoever paused it: start counting again, and pause again if needed.

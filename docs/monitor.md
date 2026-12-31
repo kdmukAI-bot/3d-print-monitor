@@ -48,7 +48,9 @@ the count unchanged.
 Before sending a pause the monitor checks that the printer still reports the same
 running task, with pausing available and no jump back to an earlier layer. A name
 and layer count cannot distinguish every reprint. Use `--pause-after 0` for
-alerts alone.
+alerts alone. The monitor reports when it sends a pause request. It confirms
+the pause only when the printer reports it. If the print is still running
+after two minutes, the monitor sends a warning.
 
 After a pause, whoever pressed it, the count of problem checks starts again. The AI
 review is told that a person resumed the print, and which objects were skipped, so it
