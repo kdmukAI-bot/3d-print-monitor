@@ -62,6 +62,9 @@ printed is in color, and the printhead is outlined in yellow.*
 - **One P1S,** with its 1280 x 720 chamber camera. The X1 series shares the layout (a bed
   that drops, a toolhead that moves only in X and Y), but its camera sends video in a
   way that `printer.py` can't read.
+- **The A1,** whose bed slides, gets the AI review and the printer's errors, but not the
+  checks without AI. The state, the stills and the job's file have been read from a real
+  A1, but the AI review hasn't judged one yet: see [docs/a1.md](docs/a1.md).
 - **Pause** has so far been tested only with a stand-in printer (`tests/stand_in.py`)
   replaying a recorded print. The state, the camera's stills, and the job's file have
   been read from the real P1S.
@@ -114,7 +117,7 @@ On the service's command line:
 - `--every SECONDS`: time between the AI review's looks at a still (default 180). With
   the checks without AI on, 900 is enough.
 - `--model`: the AI agent's model (default `sonnet`).
-- `--pause-after N`: problem checks in a row before the print is paused (default 2; 0 for
+- `--pause-after N`: problem verdicts without an OK before pausing (default 2, 0 for
   never).
 - `--part TEXT`: what is printing, in words, for the AI review. For an unusual part, say
   which way intended features (pockets, holes, overhangs) face, so they aren't taken for

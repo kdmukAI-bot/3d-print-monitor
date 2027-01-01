@@ -24,7 +24,7 @@ every 180 seconds.
 
 Only what needs attention:
 
-- a problem: the first two checks in a row, then every fifth
+- a problem: the first two problem verdicts without an OK, then every fifth
 - a printer or HMS error
 - three unclear stills in a row, past the first layers
 - two checks with no fresh still
@@ -39,9 +39,18 @@ the print is still in view. Routine checks go only to the log.
 
 ## Pausing
 
-After `--pause-after` problem checks in a row (default 2; 0 for never), the monitor
-pauses the print. A part that the checks without AI find down pauses it at once, if the
-AI review agrees or can't be run (or with `--no-ai`).
+After `--pause-after` problem verdicts without an OK (default 2, 0 for never),
+the monitor pauses the print. If the checks without AI find a part down, it pauses
+at once if the AI review agrees or can't be run (or with `--no-ai`).
+
+Missing pictures, unclear judgments and AI errors during routine checks leave
+the count unchanged.
+Before sending a pause the monitor checks that the printer still reports the same
+running task, with pausing available and no jump back to an earlier layer. A name
+and layer count cannot distinguish every reprint. Use `--pause-after 0` for
+alerts alone. The monitor reports when it sends a pause request. It confirms
+the pause only when the printer reports it. If the print is still running
+after two minutes, the monitor sends a warning.
 
 After a pause, whoever pressed it, the count of problem checks starts again. The AI
 review is told that a person resumed the print, and which objects were skipped, so it

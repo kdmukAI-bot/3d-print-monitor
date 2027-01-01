@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -132,6 +133,13 @@ class PrinterTest(unittest.TestCase):
         p.ca = printer.CA
         self.assertIsNone(p.state()["status"])
         self.assertIn("certificate", p.why())
+
+    def test_camera_stream_closes_on_disconnect(self):
+        sock = unittest.mock.Mock()
+        sock.makefile.return_value = io.BytesIO()
+        with self.assertRaises(printer.Refused):
+            printer.Stills(self.printer).talk(sock)
+        self.assertTrue(sock.makefile.return_value.closed)
 
     def test_stills(self):
         a = self.printer.still()

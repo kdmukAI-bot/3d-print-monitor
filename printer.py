@@ -228,7 +228,10 @@ class Stills(Service):
         name, code = USER.encode(), self.printer.code().encode()
         sock.sendall(struct.pack("<IIII32s32s", 0x40, 0x3000, 0, 0, name, code))
         sock.settimeout(FRESH)
-        stream = sock.makefile("rb")
+        with sock.makefile("rb") as stream:
+            self.read_stills(stream)
+
+    def read_stills(self, stream):
         while not self.over.is_set():
             head = stream.read(16)
             if len(head) < 16:

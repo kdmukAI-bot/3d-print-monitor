@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Watch every print on a Bambu Lab P1S, and send a Telegram alert with the camera's still
+"""Watch every print on a Bambu Lab P1S or A1, and send a Telegram alert with the camera's still
 when the AI review sees a failure in it or the printer reports one.
 
 It stays connected to the printer over the local network (printer.py), which reports every
 change of its state. While a print runs, every --every seconds it takes a still from the
 printer's camera and asks an AI agent (the AI review; see ask_claude) whether the part is
 still standing and printing cleanly, showing it the slicer's preview of the plate as what
-is being printed. It pauses the print once --pause-after checks in a row see
-a problem. Run as a user service (3d-print-monitor.service), it waits for a print, watches
-it, and waits for the next, with the printer switched off in between or not. The finish
+is being printed. It pauses the print once --pause-after checks see a problem
+without a good verdict between them. As a user service (3d-print-monitor.service),
+it watches each print and waits for the next, even if the printer goes off. The finish
 message's still is taken after the toolhead parks and before the bed drops.
 
 With [page] on, it serves a web page that shows the print as it happens (live_page.py).
@@ -65,6 +65,7 @@ PARKED_BY = 25  # seconds after the last layer; a steady view later may be the l
 
 # Settings from the config file (load_config fills these in).
 PRINTER = None  # a printer.Printer
+MODEL = "P1S"  # the printer's model: a key of SCENES
 TELEGRAM_TOKEN = Path()
 TELEGRAM_CHAT = Path()
 CROP_TOP = 0  # rows cut from the top of each still before the AI review sees it
@@ -74,19 +75,15 @@ PAGE = None  # the live_page.Page, if it runs
 OFTEN = 180  # the most seconds between the AI review's looks while the checks don't work
 reached = None  # whether the printer could be reached at the last look
 
-SYSTEM = """You check stills from the camera inside a Bambu Lab P1S 3D printer, looking
+SYSTEM = """You check stills from the camera {inside} a Bambu Lab {model} 3D printer, looking
 for a failed print. Reply with one JSON object and nothing else:
-{"status": "ok" | "problem" | "unclear", "reason": "<one short sentence>"}
+{{"status": "ok" | "problem" | "unclear", "reason": "<one short sentence>"}}
 
-The camera is fixed in the chamber's left wall near the front, a little above the
-nozzle's height, looking right and slightly back across the plate; the top of the frame
-may be cropped off. You may
+{camera} You may
 also get the slicer's preview of the plate: what is being printed, as it will look when
 finished, drawn from a different angle than the camera's. Compare the part's shape so
 far with the lower part of that preview, up to the share of its height already printed.
-The print bed moves down as the print grows, so the part sinks in the frame over time
-while the toolhead stays near the top. A white box standing at the back of the chamber
-may be an air filter, not a print. Glue on the plate can leave white haze and marks
+{scene} Glue on the plate can leave white haze and marks
 there.
 
 "problem" means a failure you can see: the part knocked over, broken off, or shifted
@@ -96,6 +93,28 @@ part under it. "unclear" means you can't judge: the part is hidden (for example 
 the toolhead), the image is dark or blurred, or no part is in view. Otherwise "ok".
 Don't call a small cosmetic flaw a problem. When an earlier still that was judged ok
 is given too, use it to see what changed."""
+
+# What the AI review is told about each model: its camera, and what to expect in view.
+SCENES = {
+    "P1S": dict(
+        inside="inside",
+        camera="""The camera is fixed in the chamber's left wall near the front, a little above the
+nozzle's height, looking right and slightly back across the plate; the top of the frame
+may be cropped off.""",
+        scene="""The print bed moves down as the print grows, so the part sinks in the frame over time
+while the toolhead stays near the top. A white box standing at the back of the chamber
+may be an air filter, not a print."""),
+    "A1": dict(
+        inside="of",
+        camera="""The printer is open, with no chamber, so the room and people may be in view behind it;
+the top of the frame may be cropped off.""",
+        scene="""The print bed slides back and forth all the time, carrying the part with it, and the
+toolhead rises as the print grows. So the part's place in the frame and its distance
+differ from one still to the next, and it may be blurred: neither means that it came
+loose. Judge whether it still stands on the plate the way it was printed. The printer
+purges and wipes its nozzle beside the plate, so small curls of plastic there are
+normal."""),
+}
 
 TOOLHEAD_HIDES = "The toolhead may hide part of it in some stills."
 FOUND = """A program compares every still with the print's G-code. It just reported:
@@ -238,7 +257,7 @@ class FinishStill(threading.Thread):
 
 def load_config(path):
     """Read the settings file into the module's settings."""
-    global PRINTER, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS, PAGE_SETTINGS
+    global PRINTER, MODEL, TELEGRAM_TOKEN, TELEGRAM_CHAT, CROP_TOP, CHECKS, PAGE_SETTINGS
     with open(path, "rb") as f:
         cfg = tomllib.load(f)
     p, tg = cfg["printer"], cfg["telegram"]
@@ -248,6 +267,11 @@ def load_config(path):
     CROP_TOP = int(cfg.get("camera", {}).get("crop_top", 0))
     CHECKS = cfg.get("checks", {})
     PAGE_SETTINGS = cfg.get("page", {})
+    MODEL = p.get("model", "P1S")
+    if MODEL not in SCENES:
+        sys.exit(f"[printer] model is {MODEL!r}, but has to be one of: {', '.join(SCENES)}")
+    if MODEL == "A1" and CHECKS.get("enabled"):
+        sys.exit("[checks] can't be on with an A1 yet: its bed slides (docs/a1.md)")
 
 
 def image_block(data, media_type="image/jpeg"):
@@ -270,7 +294,7 @@ def judge(jpeg, earlier, preview, part, where, model, agent, found=None):
                 (f"What is printing: {part} " if part else "")
                 + f"{where} {TOOLHEAD_HIDES} Reply with the JSON object only."]
     try:
-        text = ask_claude(agent, model, SYSTEM, content)
+        text = ask_claude(agent, model, SYSTEM.format(model=MODEL, **SCENES[MODEL]), content)
     except AgentError as e:
         return "error", str(e)
     start, end = text.find("{"), text.rfind("}")
@@ -361,16 +385,24 @@ def telegram(text, jpeg=None, link=None):
         log(f"Telegram send failed: {type(e).__name__}")
 
 
-def pause():
+def pause(task, seen):
     """Pause the print and send a message: the time of the command, or None if it
     failed."""
+    # Getting a judgment and sending the alert can take minutes. Don't act
+    # on an old still if the printer stopped, switched jobs or started over.
+    now = PRINTER.state()
+    if (now["status"] != "running" or now["signed"] or seen["signed"]
+            or task != seen["task"] or task != now["task"]
+            or now["layers"] != seen["layers"] or (now["layer"] or 0) < (seen["layer"] or 0)):
+        log("skipping pause: cannot confirm the same running print with pause available")
+        return None
     try:
         PRINTER.pause()
     except OSError as e:
         log(f"pause failed: {e}")
-        telegram(f"Tried to pause the P1S, but it failed: {e}")
+        telegram(f"Tried to pause the {MODEL}, but it failed: {e}")
         return None
-    telegram("Paused the P1S.")
+    telegram(f"Sent a pause request to the {MODEL}.")
     return time.time()
 
 
@@ -413,7 +445,10 @@ def start_page():
     from live_page import Page
     host, port = PAGE_SETTINGS.get("host", "127.0.0.1"), int(PAGE_SETTINGS.get("port", 8765))
     try:
-        PAGE = Page(host, port, PRINTER, log, STATE, bool(CHECKS.get("enabled"))).start()
+        page = Page(host, port, PRINTER, log, STATE, bool(CHECKS.get("enabled")))
+        if MODEL == "A1":
+            page.why = "The A1's bed slides. Only the camera view is available."
+        PAGE = page.start()
     except OSError as e:
         log(f"no live page: can't serve it on {host}:{port}: {e}")
         return
@@ -460,16 +495,18 @@ def watch(args, agent):
     p = printer()
     task = p["task"]
     jpeg = snapshot()
-    pausing = (f"pauses the print after {args.pause_after} failed checks in a row"
+    pausing = (f"pauses the print after {args.pause_after} problem verdicts without an OK"
                if args.pause_after else "never pauses the print")
-    if args.pause_after and p["signed"]:
+    if not agent and not CHECKS.get("enabled"):
+        pausing = "never pauses the print"
+    elif args.pause_after and p["signed"]:
         pausing = "can't pause the print, because the printer's Developer Mode is off"
     if agent:
         judging = f"a still every {args.every // 60} min, judged by AI ({args.model})"
     else:
         judging = ("judged only by the checks without AI" if CHECKS.get("enabled")
                    else "printer errors only, with no AI review")
-    said = (f"Watching {task} on the P1S: {judging}; {pausing}.", where(p))
+    said = (f"Watching {task} on the {MODEL}: {judging}; {pausing}.", where(p))
     telegram(" ".join(x for x in said if x), jpeg, PAGE and page_link())
     log(f"print started: {task}")
     final = FinishStill()
@@ -489,23 +526,31 @@ def watch(args, agent):
             gone = time.time()
         elif gone and time.time() - gone > GONE:
             gone = 0  # told
-            telegram(f"The print monitor can't reach the P1S ({PRINTER.why()}), so it isn't "
+            telegram(f"The print monitor can't reach the {MODEL} ({PRINTER.why()}), so it isn't "
                      f"watching {task}.")
-        if p["status"] in ("finish", "failed", "idle"):
+        changed = p["status"] in ("running", "pause") and p["task"] != task
+        if changed or p["status"] in ("finish", "failed", "idle"):
             final.over.set()
             if checks:
                 checks.over.set()
             final.join(30)
+            if changed:
+                log("printer task changed, watching the new print afresh")
+                return
             if p["status"] == "finish":
                 jpeg = final.jpeg or snapshot()
                 if jpeg:
                     save(jpeg, "finish")
-                telegram(f"{task} finished on the P1S.", jpeg)
+                telegram(f"{task} finished on the {MODEL}.", jpeg)
             else:
-                telegram(f"{task} on the P1S ended: {p['status']}.", snapshot())
+                telegram(f"{task} on the {MODEL} ended: {p['status']}.", snapshot())
             log(f"print ended: {p['status']}")
             return
+        if p["status"] != "running":
+            unclear = errors = blind = 0
         if p["status"] == "pause":
+            if pressed and not halted:
+                telegram(f"The {MODEL} reports that {task} is paused.")
             halted = True
         elif p["status"] == "running" and halted:
             # Whoever paused it: start counting again, and pause again if needed.
@@ -514,12 +559,12 @@ def watch(args, agent):
             earlier, note = snapshot(), f" {RESUMED}"
             last_check = time.time()
         elif p["status"] == "running" and pressed and time.time() - pressed > PAUSE_TAKES:
-            telegram(f"Sent a pause, but the P1S still says that it is printing {task}.")
+            telegram(f"Sent a pause, but the {MODEL} still says that it is printing {task}.")
             log("the pause didn't take")
             pressed = None
         codes = [c for c in (p["error"], *p["health"].split(", ")) if c]
         if set(codes) - told:
-            telegram(f"The P1S reports an error on {task}: {', '.join(codes)}. {where(p)}",
+            telegram(f"The {MODEL} reports an error on {task}: {', '.join(codes)}. {where(p)}",
                      snapshot())
             log(f"printer error: {p}")
             told.update(codes)
@@ -531,13 +576,14 @@ def watch(args, agent):
             # A live camera never gives the same JPEG twice, so an identical one is
             # frozen.
             if jpeg is None or jpeg == last_jpeg:
+                unclear = errors = 0
                 blind += 1
                 log(f"layer {p['layer']}/{p['layers']}: no fresh still "
                     f"({'none' if jpeg is None else 'same as the last'})")
                 if blind == BLIND_CHECKS:
                     telegram(f"The print monitor has had no fresh camera still for "
-                             f"{blind} checks, so it can't see {task}. The camera serves "
-                             f"two programs at once: is it open in two others? {where(p)}")
+                             f"{blind} checks, so it can't see {task}. Check whether "
+                             f"other programs are using the camera. {where(p)}")
             else:
                 blind, last_jpeg = 0, jpeg
                 status, reason = judge(jpeg, earlier, cover(), args.part,
@@ -548,14 +594,16 @@ def watch(args, agent):
                 if status == "ok":
                     earlier, strikes, unclear, errors = jpeg, 0, 0, 0
                 elif status == "problem":
+                    unclear = errors = 0
                     strikes += 1
                     if strikes in (1, 2) or strikes % 5 == 0:
                         telegram(f"Possible failure on {task} ({strikes} check"
-                                 f"{'s' if strikes > 1 else ''} in a row): {reason} "
+                                 f"{'s' if strikes > 1 else ''} without an OK): {reason} "
                                  f"{where(p)}", jpeg)
                     if args.pause_after and strikes >= args.pause_after and not pressed:
-                        pressed = pause()
+                        pressed = pause(task, p)
                 elif status == "unclear":
+                    errors = 0
                     # The first few millimeters are too thin to see from the camera.
                     if (p["layer"] or 0) >= EARLY_LAYERS:
                         unclear += 1
@@ -563,6 +611,7 @@ def watch(args, agent):
                         telegram(f"Three stills in a row of {task} were unclear: "
                                  f"{reason}", jpeg)
                 else:
+                    unclear = 0
                     errors += 1
                     if errors == 3:
                         telegram(f"The print monitor can't get a judgment: {reason}")
@@ -596,7 +645,7 @@ def watch(args, agent):
             continue
         strikes, last_check = strikes + 1, time.time()
         if args.pause_after and not pressed and (found.failed or strikes >= args.pause_after):
-            pressed = pause()
+            pressed = pause(task, p)
 
 
 def main():
@@ -608,7 +657,7 @@ def main():
                     help="seconds between the AI review's looks at a still")
     ap.add_argument("--model", default="sonnet", help="the AI agent's model")
     ap.add_argument("--pause-after", type=int, default=2,
-                    help="press Pause after this many problem checks in a row (0: never)")
+                    help="press Pause after this many problem verdicts without an OK (0: never)")
     ap.add_argument("--record", metavar="FOLDER",
                     help="with the checks on every still: keep the stills of each print in "
                          "a folder of its own in here, for replay.py and overlay.py")

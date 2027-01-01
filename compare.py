@@ -28,6 +28,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 
+import parked
 import render_layer
 import toolhead
 import toolpath
@@ -88,6 +89,8 @@ def score(tp, cam, still_path, layer, clear=CLEAR, shift=(0.0, 0.0), save=None,
     left out as hidden by the toolhead). lib, a toolhead.Library, masks the toolhead."""
     if layer not in tp.layer_z:
         return None, 0, 0
+    image = Image.open(still_path).convert("RGB")
+    cam.check_size(image.size, still_path)
     # The part only: the prime line can't fail, and a part moved along it would still
     # find the line's edges.
     pts, normals, feats = render_layer.surface_points(tp, layer, first=1)
@@ -95,7 +98,6 @@ def score(tp, cam, still_path, layer, clear=CLEAR, shift=(0.0, 0.0), save=None,
     pts[:, 1] += shift[1]
     colors = np.full((len(pts), 3), 200.0)
     _, covered, height = render_layer.render(cam, pts, normals, colors)
-    image = Image.open(still_path).convert("RGB")
     rgb = np.asarray(image)
     gx, gy = gradient(rgb)
     xs, ys, nx, ny = expected_edges(covered, height, clear, depth)
@@ -141,10 +143,16 @@ def main():
     ap.add_argument("--no-toolhead", action="store_true",
                     help="score without the toolhead library")
     args = ap.parse_args()
-    tp = toolpath.load(args.gcode)
-    cam = Camera.load(args.camera)
+    text = toolpath.read_text(args.gcode)
+    tp = toolpath.parse(text)
+    try:
+        cam = Camera.load(args.camera, sliding=True)
+        cam.check_bed(parked.slides(text), args.camera)
+        parks = parked.parks(text) if cam.mount else {}
+    except ValueError as e:
+        sys.exit(str(e))
     lib = None
-    if not args.no_toolhead:
+    if not args.no_toolhead and not cam.mount:  # a sliding bed's stills are of it parked
         if Path(args.toolhead).exists():
             lib = toolhead.Library.load(args.toolhead)
         else:
@@ -152,8 +160,16 @@ def main():
                   "count as missing", file=sys.stderr)
     for item in args.still:
         path, layer = item.rsplit(":", 1)
-        share, n, hidden = score(tp, cam, path, int(layer), args.clear, args.shift,
-                                 args.save, args.depth, lib)
+        view = cam
+        if cam.mount:
+            if int(layer) not in parks:
+                sys.exit(f"the G-code takes no time-lapse picture in layer {layer}")
+            view = cam.parked(parks[int(layer)], tp.nozzle_z(int(layer)))
+        try:
+            share, n, hidden = score(tp, view, path, int(layer), args.clear, args.shift,
+                                     args.save, args.depth, lib)
+        except ValueError as e:
+            sys.exit(str(e))
         note = f", {hidden} hidden by the toolhead" if lib is not None else ""
         if share is None and hidden:
             print(f"layer {int(layer):4d}: all {hidden} outline edges hidden by the "
