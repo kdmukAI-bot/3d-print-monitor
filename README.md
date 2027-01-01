@@ -63,7 +63,8 @@ printed is in color, and the printhead is outlined in yellow.*
   that drops, a toolhead that moves only in X and Y), but its camera sends video in a
   way that `printer.py` can't read.
 - **The A1,** whose bed slides, gets the AI review and the printer's errors, but not the
-  checks without AI. Untested on a real one: see [docs/a1.md](docs/a1.md).
+  checks without AI. The state, the stills and the job's file have been read from a real
+  A1, but the AI review hasn't judged one yet: see [docs/a1.md](docs/a1.md).
 - **Pause** has so far been tested only with a stand-in printer (`tests/stand_in.py`)
   replaying a recorded print. The state, the camera's stills, and the job's file have
   been read from the real P1S.
